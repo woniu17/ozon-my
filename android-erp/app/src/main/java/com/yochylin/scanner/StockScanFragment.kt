@@ -116,6 +116,11 @@ class StockScanFragment : Fragment() {
     private var torchOn = false
     private var dialogShowing = false
 
+    /** 预采购签收确认弹窗显示中(2026-11-28):单独标记,与其它弹窗互不覆盖;显示期间暂停扫码 */
+    private var prePurchaseDialogShowing = false
+    /** 本页会话内已处理过的预采购快递单号:处理完(确认/取消)后再次扫到不再重复弹 */
+    private val prePurchasePromptedCodes = HashSet<String>()
+
     private var successCount = 0
     private var pendingCount = 0
     private var failCount = 0
@@ -302,7 +307,7 @@ class StockScanFragment : Fragment() {
                                     // 关闭后 2 秒内不会重复触发,避免弹窗消失瞬间立刻再次弹窗
                                     lastHandleAt[raw] = now
                                     pruneDebounce()
-                                    if (!paused && !dialogShowing) {
+                                    if (!paused && !dialogShowing && !prePurchaseDialogShowing) {
                                         reportLog("scan_received", "识别到条码", code = raw)
                                         handleCode(raw)
                                     }
@@ -444,8 +449,14 @@ class StockScanFragment : Fragment() {
         }
     }
 
-    /** 扫到快递单号时查预采购;命中待收货预采购则弹二次确认签收(2026-11-16) */
+    /** 扫到快递单号时查预采购;命中待收货预采购则弹二次确认签收(2026-11-16)
+     *  2026-11-28:统一弹窗风格;弹窗期间暂停扫码;处理完(确认/取消)后同单号 60s 内不再重复弹
+     */
     private fun checkPrePurchaseReceive(code: String) {
+        // 已有任何弹窗/预采购弹窗显示中 → 不重复弹出;已处理过的单号不再弹
+        if (dialogShowing || prePurchaseDialogShowing) return
+        if (code in prePurchasePromptedCodes) return
+        val ctx = context ?: return
         viewLifecycleOwner.lifecycleScope.launch {
             try {
                 val data = Api.post(
@@ -454,6 +465,8 @@ class StockScanFragment : Fragment() {
                 ).asJsonObject
                 val arr = data.getAsJsonArray("matches") ?: return@launch
                 if (arr.size() == 0) return@launch
+                // 请求返回期间可能已有其它弹窗弹出,避免叠加
+                if (!isAdded || dialogShowing || prePurchaseDialogShowing) return@launch
                 val ids = mutableListOf<Long>()
                 val desc = StringBuilder()
                 for (el in arr) {
@@ -466,32 +479,39 @@ class StockScanFragment : Fragment() {
                         ?.optString("goodsName") ?: ""
                     if (name.isNotBlank()) desc.append(" · ").append(name)
                 }
-                AlertDialog.Builder(requireContext())
-                    .setTitle("预采购确认签收")
-                    .setMessage("发现待收货预采购订单:\n$desc\n\n是否确认签收?")
-                    .setPositiveButton("确认签收") { _, _ ->
-                        viewLifecycleOwner.lifecycleScope.launch {
-                            try {
-                                Api.post(
-                                    "/admin/api/pre-purchase/receive",
-                                    mapOf("ids" to ids, "by" to "scan")
-                                )
-                                android.widget.Toast.makeText(
-                                    requireContext(), "已签收 ${ids.size} 笔预采购",
-                                    android.widget.Toast.LENGTH_SHORT
-                                ).show()
-                            } catch (e: Exception) {
-                                android.widget.Toast.makeText(
-                                    requireContext(), e.message ?: "预采购签收失败",
-                                    android.widget.Toast.LENGTH_SHORT
-                                ).show()
-                            }
+                prePurchaseDialogShowing = true
+                fun finishPrompt() {
+                    prePurchaseDialogShowing = false
+                    prePurchasePromptedCodes.add(code)
+                }
+                ctx.showStyledConfirmDialog(
+                    title = "预采购确认签收",
+                    message = "发现待收货预采购订单:\n$desc\n\n确认后标记为已签收,是否继续?",
+                    confirmText = "确认签收",
+                    onCancel = { finishPrompt() },
+                ) {
+                    finishPrompt()
+                    viewLifecycleOwner.lifecycleScope.launch {
+                        try {
+                            Api.post(
+                                "/admin/api/pre-purchase/receive",
+                                mapOf("ids" to ids, "by" to "scan")
+                            )
+                            android.widget.Toast.makeText(
+                                ctx, "已签收 ${ids.size} 笔预采购",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        } catch (e: Exception) {
+                            android.widget.Toast.makeText(
+                                ctx, e.message ?: "预采购签收失败",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
                         }
                     }
-                    .setNegativeButton("取消", null)
-                    .show()
+                }
             } catch (_: Exception) {
                 // 预采购查询失败不影响入库主流程
+                prePurchaseDialogShowing = false
             }
         }
     }
