@@ -1,6 +1,9 @@
 package com.yochylin.scanner
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -235,6 +238,14 @@ class PrePurchaseFragment : Fragment() {
             setPadding(dp(8), 0, 0, 0)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
+        // 订单号复制(2026-12-01)
+        if (row.purchaseSn.isNotBlank()) {
+            head.addView(ImageView(ctx).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply { rightMargin = dp(6) }
+                setImageResource(R.drawable.ic_copy)
+                setOnClickListener { copyText(row.purchaseSn, "订单号") }
+            })
+        }
         head.addView(TextView(ctx).apply {
             text = if (row.receiveStatus == "received") "已签收" else "待收货"
             setTextColor(Color.parseColor(if (row.receiveStatus == "received") "#0b7a2d" else "#d97706"))
@@ -283,6 +294,14 @@ class PrePurchaseFragment : Fragment() {
             ellipsize = android.text.TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
+        // 快递单号复制(2026-12-01)
+        if (row.logisticsNo.isNotBlank()) {
+            meta.addView(ImageView(ctx).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply { rightMargin = dp(6) }
+                setImageResource(R.drawable.ic_copy)
+                setOnClickListener { copyText(row.logisticsNo, "快递单号") }
+            })
+        }
         if (row.receiveStatus == "pending") {
             // 更新物流(2026-11-25):签收左边,单行立即拉取轨迹+快递公司/单号
             meta.addView(TextView(ctx).apply {
@@ -472,6 +491,13 @@ class PrePurchaseFragment : Fragment() {
     }
 
     // ── 工具 ──
+    private fun copyText(text: String, label: String) {
+        if (text.isBlank()) return
+        val clipboard = requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+        toast("已复制$label")
+    }
+
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
     private fun toast(msg: String) {
         if (isAdded) android.widget.Toast.makeText(requireContext(), msg, android.widget.Toast.LENGTH_SHORT).show()
