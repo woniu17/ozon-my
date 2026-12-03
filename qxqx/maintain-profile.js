@@ -3,9 +3,9 @@
 // 共用 .ozon-profile(靠 browser.lock 跨脚本锁互斥)。
 // 本脚本打开持久化可见浏览器窗口,保证 profile 里各站点都有登录态:
 //   - https://www.ozon.ru/   买家端:买家/访客 cookie(浅采/价监用,过反爬挑战,有登录态可降 403)
-//   - 卖家中心 ozon.ru 与 ozonru.cn 两个域都要登录:卖家登录态 sc_company_id 按站点隔离,
-//     深采(默认走 ozonru.cn,旧域 ozon.ru 备用)、miaoshou-helper 徽章插件都可能落在任一域。
-//     故无论 OZON_SELLER_BASE_URL 配哪个,脚本都会打开两个卖家域各登录一次。
+//   - 卖家中心 lotmi.cn / ozonru.cn / ozon.ru 三个域都要登录:卖家登录态 sc_company_id 按站点隔离,
+//     深采(默认走 lotmi.cn,旧域 ozonru.cn / ozon.ru 备用)、miaoshou-helper 徽章插件都可能落在任一域。
+//     故无论 OZON_SELLER_BASE_URL 配哪个,脚本都会打开所有卖家域各登录一次。
 // 登录态随窗口关闭自动落盘,供三个采集脚本复用。
 //
 // 用法:
@@ -42,12 +42,14 @@ loadDotEnv(path.join(__dirname, '.env'));
 
 const userDataDir = path.resolve(__dirname, process.env.PROFILE_DIR || '.ozon-profile');
 
-// 卖家域(2026-10 起默认走中国卖家新域 ozonru.cn,可用 OZON_SELLER_BASE_URL 切回旧域)
-const sellerBaseUrl = (process.env.OZON_SELLER_BASE_URL || 'https://seller.ozonru.cn').replace(/\/+$/, '');
-// 两个卖家域都要维护(cookie 按站点隔离,深采/插件可能落在任一域)
-const SELLER_DOMAINS = [...new Set([sellerBaseUrl, 'https://seller.ozon.ru', 'https://seller.ozonru.cn'])];
+// 卖家域(2026-12 起默认走卖家新域 lotmi.cn,可用 OZON_SELLER_BASE_URL 切回旧域)
+const sellerBaseUrl = (process.env.OZON_SELLER_BASE_URL || 'https://seller.lotmi.cn').replace(/\/+$/, '');
+// 所有卖家域都要维护(cookie 按站点隔离,深采/插件可能落在任一域)
+const SELLER_DOMAINS = [
+  ...new Set([sellerBaseUrl, 'https://seller.lotmi.cn', 'https://seller.ozonru.cn', 'https://seller.ozon.ru']),
+];
 
-// 需保证登录态的站点(依次打开,人工登录;卖家域两个都开)
+// 需保证登录态的站点(依次打开,人工登录;所有卖家域都开)
 const TARGETS = [
   {
     name: '买家端',

@@ -196,15 +196,17 @@
 
   async function checkSellerTab() {
     try {
-      const tabs = await chrome.tabs.query({ url: 'https://seller.ozon.ru/*' });
+      const tabs = await chrome.tabs.query({
+        url: ['https://seller.lotmi.cn/*', 'https://seller.ozonru.cn/*', 'https://seller.ozon.ru/*'],
+      });
       if (!tabs.length) {
-        showAuthNotice('error', '未检测到 seller.ozon.ru 标签页。请先打开并登录 seller.ozon.ru，再回来点开始。');
+        showAuthNotice('error', '未检测到卖家后台标签页。请先打开并登录 seller.lotmi.cn，再回来点开始。');
         return false;
       }
       hideAuthNotice();
       return true;
     } catch (e) {
-      showAuthNotice('error', '检测 seller.ozon.ru tab 失败: ' + e.message);
+      showAuthNotice('error', '检测卖家后台 tab 失败: ' + e.message);
       return false;
     }
   }

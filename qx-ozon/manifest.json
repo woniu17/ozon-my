@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "QX",
-  "version": "0.13.31.1",
+  "version": "0.13.31.2",
   "description": "QX Ozon",
   "permissions": [
     "storage",
@@ -16,6 +16,8 @@
     "*://*.ozon.ru/*",
     "https://www.ozon.ru/*",
     "https://ozon.ru/*",
+    "https://seller.lotmi.cn/*",
+    "https://seller.ozonru.cn/*",
     "https://seller.ozon.ru/*",
     "https://api-seller.ozon.ru/*",
     "https://*.ozone.ru/*",
@@ -174,6 +176,8 @@
     },
     {
       "matches": [
+        "https://seller.lotmi.cn/*",
+        "https://seller.ozonru.cn/*",
         "https://seller.ozon.ru/*",
         "http://localhost:7777/app/*"
       ],
@@ -184,6 +188,8 @@
     },
     {
       "matches": [
+        "https://seller.lotmi.cn/app/analytics/competitors/ozon-bestsellers*",
+        "https://seller.ozonru.cn/app/analytics/competitors/ozon-bestsellers*",
         "https://seller.ozon.ru/app/analytics/competitors/ozon-bestsellers*"
       ],
       "js": [
@@ -194,6 +200,8 @@
     },
     {
       "matches": [
+        "https://seller.lotmi.cn/app/analytics*",
+        "https://seller.ozonru.cn/app/analytics*",
         "https://seller.ozon.ru/app/analytics*"
       ],
       "js": [

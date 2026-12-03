@@ -19,9 +19,9 @@ const ctx = await launchPersistentContext({
 // 复用已打开的页面，没有则新建
 const page = ctx.pages()[0] || (await ctx.newPage());
 
-// 打开 ozon 卖家后台（扩展主要注入该站点；默认 seller.ozonru.cn，可用 OZON_SELLER_BASE_URL 切回旧域 seller.ozon.ru）
+// 打开 ozon 卖家后台（扩展主要注入该站点；默认 seller.lotmi.cn，可用 OZON_SELLER_BASE_URL 切回旧域）
 // 首次访问需登录，登录态会保存在 userDataDir，下次复用
-const sellerBaseUrl = (process.env.OZON_SELLER_BASE_URL || 'https://seller.ozonru.cn').replace(/\/+$/, '');
+const sellerBaseUrl = (process.env.OZON_SELLER_BASE_URL || 'https://seller.lotmi.cn').replace(/\/+$/, '');
 await page.goto(`${sellerBaseUrl}/`);
 console.log('页面标题:', await page.title());
 

@@ -153,7 +153,7 @@
           '';
 
         if (!companyId) {
-          sendResponse({ ok: false, error: 'sc_company_id cookie 未找到，请确保已登录 seller.ozon.ru' });
+          sendResponse({ ok: false, error: 'sc_company_id cookie 未找到，请确保已登录 seller.lotmi.cn' });
           return;
         }
 
@@ -161,7 +161,8 @@
         const timer = setTimeout(() => controller.abort(), timeoutMs);
 
         try {
-          const resp = await fetch('https://seller.ozon.ru' + urlPrefix + apiPath, {
+          // 同源 fetch:bridge 注入在哪个 seller 域(新/旧)就用哪个域,兼容域名迁移
+          const resp = await fetch(location.origin + urlPrefix + apiPath, {
             method: 'POST',
             signal: controller.signal,
             credentials: 'include',

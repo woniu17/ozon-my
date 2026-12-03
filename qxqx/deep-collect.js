@@ -26,8 +26,8 @@
 //   Remove-Item Env:TASK_LIMIT,Env:DRY_RUN,Env:LOG_SKU -ErrorAction SilentlyContinue
 //   node deep-collect.js                                          # 常驻消费(0=不限)
 // 前置:ERP 后端已启动且两侧 .env 配置了相同的 SERVICE_API_KEY / ERP_API_KEY;
-//       profile(.ozon-profile)已人工登录过卖家域(默认 seller.ozonru.cn,可用 OZON_SELLER_BASE_URL 切换,
-//       如旧域 seller.ozon.ru;sc_company_id 持久化)。
+//       profile(.ozon-profile)已人工登录过卖家域(默认 seller.lotmi.cn,可用 OZON_SELLER_BASE_URL 切换,
+//       如旧域 seller.ozonru.cn / seller.ozon.ru;sc_company_id 持久化)。
 
 import { launchPersistentContext } from 'cloakbrowser';
 import { readFileSync, writeFileSync, existsSync, unlinkSync, mkdirSync } from 'node:fs';
@@ -95,8 +95,8 @@ const cfg = {
   pdpFetchTimeoutMs: Number(process.env.PDP_FETCH_TIMEOUT_MS) || 30000,
   pageGotoTimeoutMs: Number(process.env.PAGE_GOTO_TIMEOUT_MS) || 30000,
 
-  // 卖家域基址(2026-10 起默认 Ozon 推荐的中国卖家新域 ozonru.cn,可用环境变量切回旧域;买家域 www.ozon.ru 不受影响)
-  sellerBaseUrl: (process.env.OZON_SELLER_BASE_URL || 'https://seller.ozonru.cn').replace(/\/+$/, ''),
+  // 卖家域基址(2026-12 起默认 Ozon 卖家新域 lotmi.cn,可用环境变量切回旧域;买家域 www.ozon.ru 不受影响)
+  sellerBaseUrl: (process.env.OZON_SELLER_BASE_URL || 'https://seller.lotmi.cn').replace(/\/+$/, ''),
 
   headless: process.env.HEADLESS !== '0',
 };

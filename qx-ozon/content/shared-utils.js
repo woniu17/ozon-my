@@ -72,7 +72,8 @@ if (!globalThis.__JZ_BRAND__) {
   // 改 flag 后页面刷新即可生效,无需重启 SW。
   const IS_TEST_MODE = /^http:\/\/localhost:7777$/.test(location.origin);
   const OZON_WWW = IS_TEST_MODE ? 'http://localhost:7777' : 'https://www.ozon.ru';
-  const OZON_SELLER = IS_TEST_MODE ? 'http://localhost:7777' : 'https://seller.ozon.ru';
+  // Ozon 卖家后台 2026-12 起新域名 seller.lotmi.cn(旧 ozonru.cn/ozon.ru 仍兼容)
+  const OZON_SELLER = IS_TEST_MODE ? 'http://localhost:7777' : 'https://seller.lotmi.cn';
 
   const STATE_CACHE = {};
   const KEY_CACHE = {};

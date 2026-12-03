@@ -94,12 +94,46 @@ try {
   // 详见 test/e2e-auto-collect/README.md。
   let IS_TEST_MODE = false;
   let OZON_WWW_ORIGIN = 'https://www.ozon.ru';
-  let OZON_SELLER_ORIGIN = 'https://seller.ozon.ru';
+  // 2026-12: Ozon 卖家后台新域名 seller.lotmi.cn;旧域保留兼容(登录态/cookie 按域隔离)
+  const SELLER_ORIGINS = ['https://seller.lotmi.cn', 'https://seller.ozonru.cn', 'https://seller.ozon.ru'];
+  let OZON_SELLER_ORIGIN = SELLER_ORIGINS[0];
+  const _sellerOriginList = () => (IS_TEST_MODE ? ['http://localhost:7777'] : SELLER_ORIGINS);
+  const _sellerTabPatterns = () => _sellerOriginList().map((o) => `${o}/*`);
+  const querySellerTabs = () => chrome.tabs.query({ url: _sellerTabPatterns() });
+  /** 逐个卖家域找 sc_company_id,返回 { companyId, origin }(任一新/旧域登录都算) */
+  const findSellerCompany = async () => {
+    for (const origin of _sellerOriginList()) {
+      try {
+        const cookies = await chrome.cookies.getAll({ url: origin + '/', name: 'sc_company_id' });
+        if (cookies?.[0]?.value) return { companyId: cookies[0].value, origin };
+      } catch { /* 单域查询失败继续下一个 */ }
+    }
+    return { companyId: '', origin: OZON_SELLER_ORIGIN };
+  };
+  const findSellerCompanyId = async () => (await findSellerCompany()).companyId;
+  /** 合并所有 seller 域(新/旧)的 cookie,按 name@domain 去重;name 维度兜底 */
+  const collectSellerCookies = async () => {
+    const buckets = await Promise.all([
+      ..._sellerOriginList().map((o) => chrome.cookies.getAll({ url: o + '/' }).catch(() => [])),
+      chrome.cookies.getAll({ name: 'sc_company_id' }).catch(() => []),
+    ]);
+    const seen = new Set();
+    const merged = [];
+    for (const arr of buckets) {
+      for (const c of arr || []) {
+        const key = `${c.name}@${c.domain}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        merged.push(c);
+      }
+    }
+    return merged;
+  };
   const _testModeReady = chrome.storage.local.get('__IS_TEST_MODE__').then(
     (r) => {
       IS_TEST_MODE = !!r?.__IS_TEST_MODE__;
       OZON_WWW_ORIGIN = IS_TEST_MODE ? 'http://localhost:7777' : 'https://www.ozon.ru';
-      OZON_SELLER_ORIGIN = IS_TEST_MODE ? 'http://localhost:7777' : 'https://seller.ozon.ru';
+      OZON_SELLER_ORIGIN = IS_TEST_MODE ? 'http://localhost:7777' : SELLER_ORIGINS[0];
     },
     () => {
       /* 读取失败按生产模式走 */
@@ -575,6 +609,11 @@ try {
     get OZON_SELLER_ORIGIN() {
       return OZON_SELLER_ORIGIN;
     },
+    get SELLER_ORIGINS() {
+      return _sellerOriginList();
+    },
+    querySellerTabs: () => querySellerTabs(),
+    findSellerCompany: () => findSellerCompany(),
     get testModeReady() {
       return _testModeReady;
     },
@@ -924,9 +963,8 @@ try {
 
   // 解析当前登录店铺的 sc_company_id(门户接口都要它)
   const resolveSellerCompanyId = async () => {
-    const scCookies = await chrome.cookies.getAll({ url: OZON_SELLER_ORIGIN + '/', name: 'sc_company_id' });
-    const companyId = scCookies[0]?.value || '';
-    if (!companyId) throw new Error('sc_company_id cookie 未找到,请确保已登录 seller.ozon.ru');
+    const companyId = await findSellerCompanyId();
+    if (!companyId) throw new Error('sc_company_id cookie 未找到,请确保已登录 seller.lotmi.cn');
     return companyId;
   };
 
@@ -2212,7 +2250,7 @@ try {
       return;
     }
     _lastSellerReloadAt = now;
-    const tabs = await chrome.tabs.query({ url: OZON_SELLER_ORIGIN + '/*' });
+    const tabs = await querySellerTabs();
     for (let i = 0; i < tabs.length; i++) {
       setTimeout(() => chrome.tabs.reload(tabs[i].id), i * 500);
     }
@@ -2732,10 +2770,9 @@ try {
     }
 
     const getSellerPortalCompanyId = async () => {
-      const scCookies = await chrome.cookies.getAll({ url: 'https://seller.ozon.ru/', name: 'sc_company_id' });
-      const companyId = scCookies[0]?.value || '';
+      const companyId = await findSellerCompanyId();
       if (!companyId) {
-        throw new Error('sc_company_id not found, please login seller.ozon.ru first');
+        throw new Error('sc_company_id not found, please login seller.lotmi.cn first');
       }
       return companyId;
     };
@@ -3205,7 +3242,7 @@ try {
           // 数据卡片「需登录卖家中心」提示按钮 → 复用已有 seller tab(避免重复开),
           // 没有就新开一个 active tab 让用户登录。content script 无 chrome.tabs,走 SW。
           try {
-            const existing = await chrome.tabs.query({ url: 'https://seller.ozon.ru/*' });
+            const existing = await querySellerTabs();
             if (existing.length && existing[0].id) {
               await chrome.tabs.update(existing[0].id, { active: true });
               if (existing[0].windowId != null) {
@@ -3215,7 +3252,7 @@ try {
               }
               return { ok: true, data: { reused: true } };
             }
-            await chrome.tabs.create({ url: 'https://seller.ozon.ru/app/products', active: true });
+            await chrome.tabs.create({ url: `${OZON_SELLER_ORIGIN}/app/products`, active: true });
             return { ok: true, data: { reused: false } };
           } catch (e) {
             return { ok: false, error: e?.message || 'open seller portal failed' };
@@ -4232,13 +4269,12 @@ try {
           const sku = message.sku;
           const senderTabId = sender?.tab?.id || null; // 优先在来源 ozon 标签内跨域直发,免依赖 seller 专用标签
           try {
-            const scCookies = await chrome.cookies.getAll({ url: 'https://seller.ozon.ru/', name: 'sc_company_id' });
-            const companyId = scCookies[0]?.value || '';
+            const companyId = await findSellerCompanyId();
             if (!companyId) {
               return {
                 ok: false,
                 error: 'NO_COMPANY_ID',
-                message: 'sc_company_id cookie 未找到，请先登录 seller.ozon.ru',
+                message: 'sc_company_id cookie 未找到，请先登录 seller.lotmi.cn',
               };
             }
             const resp = await fetchSellerPortal(
@@ -4425,13 +4461,12 @@ try {
           };
 
           // /search 必须 body 带 company_id(否则 403 PermissionDenied)
-          const scCookies = await chrome.cookies.getAll({ url: 'https://seller.ozon.ru/', name: 'sc_company_id' });
-          const companyId = scCookies[0]?.value || '';
+          const companyId = await findSellerCompanyId();
           if (!companyId) {
             return {
               ok: false,
               error: 'AUTH_REQUIRED',
-              message: 'sc_company_id cookie 未找到，请先登录 seller.ozon.ru',
+              message: 'sc_company_id cookie 未找到，请先登录 seller.lotmi.cn',
             };
           }
 
@@ -4897,43 +4932,18 @@ try {
           }
         }
         case 'syncSellerCookies': {
-          // Three-way query to cover all possible cookie storage locations
-          const [byName, byUrl, byDomain] = await Promise.all([
-            chrome.cookies.getAll({ name: 'sc_company_id' }),
-            chrome.cookies.getAll({ url: 'https://seller.ozon.ru/app/dashboard/main' }),
-            chrome.cookies.getAll({ domain: '.ozon.ru' }),
-          ]);
-          // Deduplicate by name+domain
-          const seen = new Set();
-          const sellerCookies = [];
-          for (const c of [...byUrl, ...byDomain]) {
-            const key = `${c.name}@${c.domain}`;
-            if (!seen.has(key)) {
-              seen.add(key);
-              sellerCookies.push(c);
-            }
-          }
-
-          if (!sellerCookies.length && !byName.length) {
-            return { ok: false, error: '未检测到 Ozon 登录状态，请先在浏览器中登录 seller.ozon.ru' };
-          }
-
-          // Include byName results in cookie string if not already present
-          for (const c of byName) {
-            const key = `${c.name}@${c.domain}`;
-            if (!seen.has(key)) {
-              seen.add(key);
-              sellerCookies.push(c);
-            }
+          // 合并所有 seller 域(新/旧)的 cookie,兼容域名迁移期登录态分散
+          const sellerCookies = await collectSellerCookies();
+          if (!sellerCookies.length) {
+            return { ok: false, error: '未检测到 Ozon 登录状态，请先在浏览器中登录 seller.lotmi.cn' };
           }
 
           const cookieStr = sellerCookies.map((c) => `${c.name}=${c.value}`).join('; ');
           // SECURITY: never log cookie *values* — they're bearer credentials for
-          // seller.ozon.ru. Names + counts are enough to debug sync issues.
+          // seller portal. Names + counts are enough to debug sync issues.
           console.log('[syncSellerCookies] cookie names:', sellerCookies.map((c) => c.name).join(', '));
           console.log('[syncSellerCookies] cookie count:', sellerCookies.length);
-          // Prefer name-based query (most reliable), fallback to merged list
-          const companyIdCookie = byName[0] || sellerCookies.find((c) => c.name === 'sc_company_id');
+          const companyIdCookie = sellerCookies.find((c) => c.name === 'sc_company_id');
           const scCompanyId = companyIdCookie?.value || null;
 
           if (!scCompanyId) {
@@ -4957,17 +4967,12 @@ try {
           return { ok: true, data: { sc_company_id: scCompanyId, cookie_count: sellerCookies.length } };
         }
         case 'checkSellerCookies': {
-          const [byName, byUrl, byDomain] = await Promise.all([
-            chrome.cookies.getAll({ name: 'sc_company_id' }),
-            chrome.cookies.getAll({ url: 'https://seller.ozon.ru/app/dashboard/main' }),
-            chrome.cookies.getAll({ domain: '.ozon.ru' }),
-          ]);
-          const allCookies = [...byUrl, ...byDomain];
-          const companyId = byName[0] || allCookies.find((c) => c.name === 'sc_company_id');
+          const allCookies = await collectSellerCookies();
+          const companyId = allCookies.find((c) => c.name === 'sc_company_id');
           return {
             ok: true,
             data: {
-              has_cookies: allCookies.length > 0 || byName.length > 0,
+              has_cookies: allCookies.length > 0,
               cookie_count: allCookies.length,
               sc_company_id: companyId?.value || null,
               userAgent: navigator.userAgent,

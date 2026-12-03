@@ -20,10 +20,8 @@
   if (typeof globalThis.JzBrowserAgentActions.registerDynamicCapability === 'function') {
     globalThis.JzBrowserAgentActions.registerDynamicCapability('ozon.seller_collect', async () => {
       try {
-        const cookies = await chrome.cookies.getAll({
-          url: 'https://seller.ozon.ru/',
-          name: 'sc_company_id',
-        });
+        // 域名无关:新/旧 seller 域(lotmi.cn / ozonru.cn / ozon.ru)任一有登录态都算
+        const cookies = await chrome.cookies.getAll({ name: 'sc_company_id' });
         return !!cookies?.[0]?.value;
       } catch {
         return false;

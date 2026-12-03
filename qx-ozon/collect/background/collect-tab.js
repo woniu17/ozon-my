@@ -113,7 +113,11 @@
      */
     // 内部实现;对外用下方带 single-flight 的 ensureSellerTab 包装。
     const _ensureSellerTabImpl = async (timeoutMs = 20000) => {
-      const queryTabs = () => chrome.tabs.query({ url: sw.OZON_SELLER_ORIGIN + '/*' });
+      const queryTabs = () => sw.querySellerTabs();
+      // 多域兼容:优先复用「有 sc_company_id 登录态」的卖家域 tab,没有登录态时用默认新域。
+      const _sellerLogin = await sw.findSellerCompany();
+      const preferredOrigin = _sellerLogin.companyId ? _sellerLogin.origin : sw.OZON_SELLER_ORIGIN;
+      const onPreferredDomain = (t) => (t.url || '').startsWith(preferredOrigin + '/');
       // 2026-05-30:排除 signin/registration/auth/login 页 —— 它们的 URL 也含 /app/
       // (如 /app/registration/signin),旧 find(url.includes('/app/')) 会误选到登录页,
       // 注入后页面无有效会话 / SPA 拦截 fetch。优先选真业务页,auth 页排最后兜底。
@@ -128,7 +132,8 @@
         null;
 
       let tabs = await queryTabs();
-      let ready = pickReadyTab(tabs);
+      // 同一卖家域优先;该域无可用 tab 再看其他域(迁移期常见新旧域 tab 并存)
+      let ready = pickReadyTab(tabs.filter(onPreferredDomain)) || pickReadyTab(tabs);
       if (ready) return ready;
 
       // 有 tab 但都在 loading → 等它们 complete;超时直接报错,不再新开 tab
@@ -139,20 +144,20 @@
         while (Date.now() < waitDeadline) {
           await new Promise((r) => setTimeout(r, 500));
           tabs = await queryTabs();
-          ready = pickReadyTab(tabs);
+          ready = pickReadyTab(tabs.filter(onPreferredDomain)) || pickReadyTab(tabs);
           if (ready) return ready;
           if (tabs.length === 0) break; // 全被关 → 落到下面 create
         }
         // 等待超时(旧 tab 仍 loading)→ 直接报错,不再新开
         if (tabs.length > 0) {
-          throw new Error(`seller.ozon.ru tab 加载超时（${timeoutMs / 1000}s）`);
+          throw new Error(`seller tab 加载超时（${timeoutMs / 1000}s）`);
         }
         console.warn('[ensureSellerTab] 已有 tab 全被关闭，新开一个');
       }
 
-      console.log('[ensureSellerTab] 无可用 seller.ozon.ru tab，后台打开...');
+      console.log(`[ensureSellerTab] 无可用 seller tab，后台打开 ${preferredOrigin} ...`);
       const created = await chrome.tabs.create({
-        url: sw.OZON_SELLER_ORIGIN + '/app/products/copy/list',
+        url: preferredOrigin + '/app/products/copy/list',
         active: false,
         pinned: true,
       });
@@ -167,10 +172,10 @@
             return t;
           }
         } catch {
-          throw new Error('自动打开的 seller.ozon.ru tab 已被关闭');
+          throw new Error('自动打开的 seller tab 已被关闭');
         }
       }
-      throw new Error(`seller.ozon.ru tab 加载超时（${timeoutMs / 1000}s）`);
+      throw new Error(`seller tab 加载超时（${timeoutMs / 1000}s）`);
     };
 
     // single-flight 包装:并发调用(列表页多卡同时要市场数据/变体、或 fast-path 回退叠加)
@@ -349,12 +354,17 @@
         return { ok: false, error: 'ANTIBOT_BLOCKED', message: '反爬熔断中,请稍后再试' };
       }
       const targetTab = await ensureSellerTab();
-      const scCookies = await chrome.cookies.getAll({ url: sw.OZON_SELLER_ORIGIN + '/', name: 'sc_company_id' });
-      const companyId = scCookies[0]?.value || '';
+      let vidOrigin = sw.OZON_SELLER_ORIGIN;
+      try {
+        if (targetTab.url) vidOrigin = new URL(targetTab.url).origin;
+      } catch { /* 保留默认 origin */ }
+      const scCookies = await chrome.cookies.getAll({ url: vidOrigin + '/', name: 'sc_company_id' });
+      let companyId = scCookies[0]?.value || '';
+      if (!companyId) companyId = (await sw.findSellerCompany()).companyId || '';
       if (!companyId) {
-        return { ok: false, error: 'AUTH_REQUIRED', message: 'sc_company_id cookie 未找到，请先登录 seller.ozon.ru' };
+        return { ok: false, error: 'AUTH_REQUIRED', message: 'sc_company_id cookie 未找到，请先登录 seller.lotmi.cn' };
       }
-      // 在 seller.ozon.ru tab 的 MAIN world 跑:跨源拉源 .mp4 → multipart 同源 POST(带 cookie)。
+      // 在 seller tab 的 MAIN world 跑:跨源拉源 .mp4 → multipart 同源 POST(带 cookie)。
       const doUpload = async (src, xCompanyId, timeout) => {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeout);
@@ -1403,6 +1413,24 @@
         throw e;
       }
 
+      // 快路 fetch 的 seller origin:
+      //   - 目标 tab 本身是卖家域 → 同源最稳;
+      //   - www.ozon.ru 买家页 → 只有 .ozon.ru 老域与它共享 cookie,其他域不可能带上登录态。
+      // 若该 origin 没有 sc_company_id,直接跳过快路,别白打一次必然 401 的请求。
+      let fastSellerOrigin = 'https://seller.ozon.ru';
+      try {
+        const tabOrigin = new URL(target.url).origin;
+        if (sw.SELLER_ORIGINS.includes(tabOrigin)) fastSellerOrigin = tabOrigin;
+      } catch { /* 保留默认 */ }
+      const fastCookies = await chrome.cookies
+        .getAll({ url: fastSellerOrigin + '/', name: 'sc_company_id' })
+        .catch(() => []);
+      if (!fastCookies[0]?.value) {
+        const e = new Error(`seller 登录态不在 ${fastSellerOrigin},跳过跨域快路`);
+        e.tabUnavailable = true;
+        throw e;
+      }
+
       // 注入 MAIN world 的跨域 fetch:严格只用 CORS-safelisted 头(content-type:text/plain),
       // company_id 已在 body 内。任何自定义头都会触发预检 → seller 不放行 → Failed to fetch。
       const doFetchXO = async (apiPath, reqBody, timeout, prefix, sellerOrigin) => {
@@ -1456,7 +1484,7 @@
           chrome.scripting.executeScript({
             target: { tabId: target.id },
             func: doFetchXO,
-            args: [path, body, timeoutMs, urlPrefix, sw.OZON_SELLER_ORIGIN],
+            args: [path, body, timeoutMs, urlPrefix, fastSellerOrigin],
             world: 'MAIN',
           }),
           new Promise((_, reject) => setTimeout(() => reject(new Error('executeScript 超时')), timeoutMs + 5000)),
@@ -1519,11 +1547,21 @@
 
       console.log(`[fetchSellerPortal] tab=${targetTab.id} url=${targetTab.url} path=${path}`);
 
-      // 2. Resolve sc_company_id from chrome.cookies
-      const scCookies = await chrome.cookies.getAll({ url: sw.OZON_SELLER_ORIGIN + '/', name: 'sc_company_id' });
-      const companyId = scCookies[0]?.value || '';
+      // 2. Resolve sc_company_id / seller origin from the target tab
+      //    多域名兼容:tab 可能是 lotmi.cn / ozonru.cn / ozon.ru,用它自己的域取 cookie、
+      //    同源 fetch,避免在旧域 tab 里跨域打新域导致登录态/CORS 失败。
+      let sellerOrigin = sw.OZON_SELLER_ORIGIN;
+      try {
+        if (targetTab.url) sellerOrigin = new URL(targetTab.url).origin;
+      } catch { /* 保留默认 origin */ }
+      const scCookies = await chrome.cookies.getAll({ url: sellerOrigin + '/', name: 'sc_company_id' });
+      let companyId = scCookies[0]?.value || '';
       if (!companyId) {
-        throw new Error('sc_company_id cookie 未找到，请确保已登录 seller.ozon.ru');
+        // tab 域无 cookie(如测试页 / 域名迁移残留)→ 回退全局任一 seller 域
+        companyId = (await sw.findSellerCompany()).companyId || '';
+      }
+      if (!companyId) {
+        throw new Error('sc_company_id cookie 未找到，请确保已登录 seller.lotmi.cn');
       }
 
       // 3. Try executeScript first (with hard timeout), fallback to bridge
@@ -1588,7 +1626,7 @@
           chrome.scripting.executeScript({
             target: { tabId: targetTab.id },
             func: doFetch,
-            args: [path, body, companyId, timeoutMs, urlPrefix, pageType, sw.OZON_SELLER_ORIGIN],
+            args: [path, body, companyId, timeoutMs, urlPrefix, pageType, sellerOrigin],
             world: 'MAIN',
           }),
           new Promise((_, reject) => setTimeout(() => reject(new Error('executeScript 超时')), timeoutMs + 5000)),
@@ -1805,18 +1843,18 @@
       if (!sku) return null;
       const mPeriod = period === 'weekly' ? 'weekly' : 'monthly';
       try {
-        let sellerTabs = await chrome.tabs.query({ url: sw.OZON_SELLER_ORIGIN + '/*' });
+        let sellerTabs = await sw.querySellerTabs();
         // 没开任何 seller tab。已登录 seller 时自己开一个(ensureSellerTab 内含 single-flight);
         // 未登录则不开无用 signin tab,直接走「需登录」。
         if (!sellerTabs.length) {
-          const _sc = await chrome.cookies.getAll({ url: sw.OZON_SELLER_ORIGIN + '/', name: 'sc_company_id' });
-          if (_sc[0]?.value) {
+          const _companyId = (await sw.findSellerCompany()).companyId || '';
+          if (_companyId) {
             try {
               await ensureSellerTab();
             } catch (e) {
               console.log('[_fetchMarketStatsDirect] ensureSellerTab 失败:', e?.message || e);
             }
-            sellerTabs = await chrome.tabs.query({ url: sw.OZON_SELLER_ORIGIN + '/*' });
+            sellerTabs = await sw.querySellerTabs();
           }
         }
         if (!sellerTabs.length) {
@@ -2210,11 +2248,7 @@
               console.log('[SW autoCollect] Step4 search/bundle 缓存命中:', sku);
             } else {
               // 未缓存 → 真调 /search + bundle(fetchSellerPortal 内部已调 _sellerPortalGate)
-              const scCookies = await chrome.cookies.getAll({
-                url: sw.OZON_SELLER_ORIGIN + '/',
-                name: 'sc_company_id',
-              });
-              const companyId = scCookies[0]?.value || '';
+              const companyId = (await sw.findSellerCompany()).companyId || '';
               if (companyId) {
                 const resp = await fetchSellerPortal(
                   '/search',
@@ -2265,11 +2299,7 @@
             if (results[3].hit && !results[4].hit) {
               const variantId = searchVariant?.variant_id;
               if (variantId) {
-                const bundleCookies = await chrome.cookies.getAll({
-                  url: sw.OZON_SELLER_ORIGIN + '/',
-                  name: 'sc_company_id',
-                });
-                const bundleCompanyId = bundleCookies[0]?.value || '';
+                const bundleCompanyId = (await sw.findSellerCompany()).companyId || '';
                 if (!bundleCompanyId) {
                   // 卖家未登录:bundle 采集失败,标 error 走 partial 重试
                   results[4].error = 'NO_COMPANY_ID';
