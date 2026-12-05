@@ -56,7 +56,7 @@ pm2 startup
 | `JWT_SECRET` | **是** | — | JWT 签名密钥(随机长字符串) |
 | `USER_PHONE` | **是** | `13800138000` | 登录手机号 |
 | `USER_PASSWORD` | **是** | — | 登录密码(明文) |
-| `OZON_OPI_BASE_URL` | 否 | `https://api-seller.ozon.ru` | Ozon OPI 域名 |
+| `OZON_OPI_BASE_URL` | 否 | `https://api-seller.lotmi.cn` | Ozon OPI 域名 |
 | `LOG_LEVEL` | 否 | `info` | 日志级别 |
 | `OPENAI_API_KEY` | 否 | — | AI 重写功能密钥(开启 ai_rewrite flag 时必填) |
 | `OPENAI_MODEL` | 否 | `gpt-4o-mini` | AI 重写模型 |

@@ -1,4 +1,4 @@
-// Ozon OPI 客户端(api-seller.ozonru.cn,中国区域名)
+// Ozon OPI 客户端(2026-12 起默认 api-seller.lotmi.cn;旧中国区 api-seller.ozonru.cn 已不可用)
 // 用于官方 API 跟卖(viaPortal=false):/v3/product/import、/v1/product/import/info 等
 import { request } from 'undici';
 import config from '../config/index.js';

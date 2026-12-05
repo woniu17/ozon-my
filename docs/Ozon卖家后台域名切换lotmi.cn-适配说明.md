@@ -3,7 +3,9 @@
 > 2026-12，Ozon 卖家后台访问域名切换为 **https://seller.lotmi.cn/**。
 > 旧域 `seller.ozonru.cn`、`seller.ozon.ru` 继续兼容，但登录态（`sc_company_id` 等 cookie）
 > 按站点隔离，多域之间不共享。
-> 买家域 `www.ozon.ru` 与卖家开放 API 域 `api-seller.ozonru.cn` 不受影响。
+> 买家域 `www.ozon.ru` 不受影响。
+> 2026-12 实测旧中国区 API 域 `api-seller.ozonru.cn` 已 TCP 连接超时，
+> 卖家开放 API 同步切到新域 `api-seller.lotmi.cn`（旧域 `api-seller.ozon.ru` 仍可用）。
 
 ## 一、项目适配策略
 
@@ -45,6 +47,9 @@
 ### 4. erp-backend-lite
 
 - `src/services/order-image-cache.js`：图片域名白名单追加 `lotmi.cn`（卖家域图片/CDN 兜底）。
+- `src/config/index.js` / `.env.example` / `.env`：`OZON_OPI_BASE_URL` 默认改为
+  `https://api-seller.lotmi.cn`（旧 `api-seller.ozonru.cn` 已连接超时）。
+- `scripts/check-upload-quota.mjs`：默认 API 域同步改为 lotmi。
 
 ### 5. android-erp
 
@@ -54,9 +59,13 @@
 
 ### 6. 不需要改动
 
-- `api-seller.ozonru.cn`（卖家开放 API）保持原样。
 - `www.ozon.ru` 买家域（浅采、价格监控、商品/店铺页）保持原样。
-- ozon-tasks（Go）只使用 API 域，不涉及 seller 网页域。
+- qx-ozon 扩展的 OPI 直连仍使用 `api-seller.ozon.ru`（可用，不受影响）。
+
+### 7. ozon-tasks（Go）
+
+- 默认 `DefaultAPIBaseURL` 仍指向旧的 `api-seller.ozonru.cn`，需要重新编译；
+  运行中的服务可先通过 `OZON_API_BASE_URL=https://api-seller.lotmi.cn` 环境变量覆盖。
 
 ## 三、回归验证
 
