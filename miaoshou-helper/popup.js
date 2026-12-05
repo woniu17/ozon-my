@@ -107,7 +107,7 @@
     }
   }
 
-  /** 刷新 ERP 登录态展示(未登录时显示登录表单) */
+  /** 刷新 ERP 登录态展示(未登录/已过期时显示登录表单) */
   async function refreshErpAuth() {
     const r = await sendMsg({ type: 'ERP_AUTH_STATE' });
     if (r && r.ok && r.loggedIn) {
@@ -116,9 +116,13 @@
       $erpAuthRow.dataset.state = 'ok';
       $erpLoginRow.hidden = true;
     } else {
-      $erpAuthState.textContent = 'ERP 未登录,请先登录';
+      // 区分"已过期"与"从未登录":过期时回填手机号,省去重输
+      const who = r && r.user && (r.user.phone || r.user.username);
+      $erpAuthState.textContent =
+        r && r.expired && who ? `ERP 登录已过期：${who}，请重新登录` : 'ERP 未登录,请先登录';
       $erpAuthRow.dataset.state = 'err';
       $erpLoginRow.hidden = false;
+      if (who && !$erpPhone.value) $erpPhone.value = who;
     }
   }
 
@@ -183,6 +187,8 @@
   async function refreshAccounts() {
     const acc = await sendMsg({ type: 'PDD_GET_ACCOUNTS' });
     const accounts = (acc && acc.accounts) || [];
+    // 服务端 401:background 已清 token,立即把顶部登录行切到"已过期+登录表单"
+    if (acc && acc.authRequired) await refreshErpAuth();
     if (accounts.length) {
       $account.innerHTML = '';
       for (const a of accounts) {

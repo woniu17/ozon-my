@@ -689,6 +689,25 @@ async function setErpAuth(backendUrl, auth) {
   await chrome.storage.local.set({ [ERP_AUTH_STORAGE_KEY]: all }).catch(() => {});
 }
 
+/** 解析 JWT payload(失败返回 null;只用于本地过期判断,签名校验交给服务端) */
+function decodeJwtPayload(token) {
+  try {
+    const part = String(token || '').split('.')[1];
+    if (!part) return null;
+    const b64 = part.replace(/-/g, '+').replace(/_/g, '/');
+    const pad = b64.length % 4 ? '='.repeat(4 - (b64.length % 4)) : '';
+    return JSON.parse(atob(b64 + pad));
+  } catch {
+    return null;
+  }
+}
+
+/** token 是否已过 exp(解析失败/无 exp 时返回 false,交给服务端 401 兜底) */
+function isJwtExpired(token) {
+  const p = decodeJwtPayload(token);
+  return !!(p && typeof p.exp === 'number' && p.exp * 1000 <= Date.now());
+}
+
 /** 直连 ERP 后端 API(Bearer + X-Refreshed-Token 滑动续期)
  *  @returns {ok:true,data} | {ok:false,authRequired?,error} */
 async function erpApi(path, { method = 'GET', body } = {}) {
@@ -709,7 +728,17 @@ async function erpApi(path, { method = 'GET', body } = {}) {
   // 滑动续期:后端在 token 剩余有效期 < 50% 时重签下发
   const refreshed = resp.headers.get('X-Refreshed-Token');
   if (refreshed && auth) await setErpAuth(backend, { ...auth, token: refreshed });
-  if (resp.status === 401) return { ok: false, authRequired: true, error: 'ERP 登录已过期,请重新登录' };
+  if (resp.status === 401) {
+    // 服务端判定 token 失效(过期/密钥轮换):清掉 token,保留 user 供 popup 提示与回填。
+    // 不清会怎样:ERP_AUTH_STATE 只看"有没有存 token",popup 会一直显示"已登录",
+    // 与同步失败的"登录已过期"提示自相矛盾。
+    await setErpAuth(backend, {
+      token: '',
+      user: (auth && auth.user) || null,
+      expired: !!(auth && (auth.token || auth.expired)),
+    });
+    return { ok: false, authRequired: true, error: 'ERP 登录已过期,请重新登录' };
+  }
   let j = null;
   try { j = await resp.json(); } catch { /* 非 JSON 响应体 */ }
   if (!resp.ok) return { ok: false, error: (j && (j.message || j.error)) || `HTTP ${resp.status}` };
@@ -821,11 +850,11 @@ async function getErpAccounts() {
       return { accounts };
     }
   }
-  // 接口失败/未配置账号:用上次缓存
+  // 接口失败/未配置账号:用上次缓存(authRequired 透传给 popup 更新登录行)
   const v = await chrome.storage.local.get(cacheKey).catch(() => ({}));
   const cached = v[cacheKey] || [];
-  if (cached.length) return { accounts: cached, cached: true };
-  return { accounts: [], error: r.error || 'ERP 未配置 PDD 账号' };
+  if (cached.length) return { accounts: cached, cached: true, authRequired: !!r.authRequired };
+  return { accounts: [], error: r.error || 'ERP 未配置 PDD 账号', authRequired: !!r.authRequired };
 }
 
 /** 执行 PDD cookie 同步(采 cookie → 直连后端注入) */
@@ -943,11 +972,22 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
   if (msg.type === 'ERP_AUTH_STATE') {
-    // popup 登录态展示:当前后端是否已存 token(真实有效性由 API 调用兜底)
+    // popup 登录态展示:token 存在 + 本地 exp 未过期才算已登录;
+    // 服务端密钥轮换等本地看不出的失效,由 erpApi 的 401 分支清 token 兜底
     (async () => {
       const backend = await getErpBackendChoice();
-      const auth = await getErpAuth(backend);
-      sendResponse({ ok: true, backend, loggedIn: !!(auth && auth.token), user: (auth && auth.user) || null });
+      let auth = await getErpAuth(backend);
+      if (auth && auth.token && isJwtExpired(auth.token)) {
+        auth = { token: '', user: auth.user || null, expired: true };
+        await setErpAuth(backend, auth);
+      }
+      sendResponse({
+        ok: true,
+        backend,
+        loggedIn: !!(auth && auth.token),
+        expired: !!(auth && auth.expired),
+        user: (auth && auth.user) || null,
+      });
     })();
     return true;
   }
