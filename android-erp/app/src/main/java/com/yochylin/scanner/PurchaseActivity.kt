@@ -2032,15 +2032,14 @@ class PurchaseActivity : ComponentActivity() {
             }
             rateBtn.setOnClickListener {
                 if (!canAdjust) return@setOnClickListener
-                val rates = PM_TARGET_RATES.map { "$it%" }.toTypedArray()
-                AlertDialog.Builder(this)
-                    .setTitle("目标成本利润率")
-                    .setSingleChoiceItems(rates, PM_TARGET_RATES.indexOf(rate)) { d, which ->
-                        poRateChoice[sku] = PM_TARGET_RATES[which]
-                        d.dismiss()
-                        rerenderCurrent()
-                    }
-                    .show()
+                showStyledChoiceDialog(
+                    title = "目标成本利润率",
+                    options = PM_TARGET_RATES.map { "$it%" },
+                    selectedIndex = PM_TARGET_RATES.indexOf(rate),
+                ) { which ->
+                    poRateChoice[sku] = PM_TARGET_RATES[which]
+                    rerenderCurrent()
+                }
             }
             ops.addView(rateBtn)
             val adjusting = adjustingSku == sku
@@ -2060,17 +2059,14 @@ class PurchaseActivity : ComponentActivity() {
                 val cur = info.price
                 val newPriceText = "¥${fmtPlain(suggested)}"
                 val strikeText = "¥${fmtPlain(suggested * 2)}"
-                AlertDialog.Builder(this)
-                    .setTitle("调整 SKU $sku 的上架价格?")
-                    .setMessage(
-                        "现价 ${cur?.let { "¥${fmtPlain(it)}" } ?: "无"} → 新价 $newPriceText(目标成本利润率 $rate%,划线价将设为 $strikeText)\n" +
-                            "将同步更新该 SKU 成本基准:采购价 ¥${fmtPlain(unitCost)}\n只影响后续新订单,已下单包裹价格不变"
-                    )
-                    .setPositiveButton("调整价格") { _, _ ->
-                        lifecycleScope.launch { adjustSkuPrice(sku, unitCost, info, suggested) }
-                    }
-                    .setNegativeButton("取消", null)
-                    .show()
+                showStyledConfirmDialog(
+                    title = "调整 SKU $sku 的上架价格?",
+                    message = "现价 ${cur?.let { "¥${fmtPlain(it)}" } ?: "无"} → 新价 $newPriceText(目标成本利润率 $rate%,划线价将设为 $strikeText)\n" +
+                        "将同步更新该 SKU 成本基准:采购价 ¥${fmtPlain(unitCost)}\n只影响后续新订单,已下单包裹价格不变",
+                    confirmText = "调整价格",
+                ) {
+                    lifecycleScope.launch { adjustSkuPrice(sku, unitCost, info, suggested) }
+                }
             }
             ops.addView(adjustBtn)
             val roundBtn = TextView(this).apply {
@@ -2092,16 +2088,13 @@ class PurchaseActivity : ComponentActivity() {
                     toast("当前上架价已是整数 ¥${fmtPlain(cur)},无需取整")
                     return@setOnClickListener
                 }
-                AlertDialog.Builder(this)
-                    .setTitle("将 SKU $sku 的上架价向上取整?")
-                    .setMessage(
-                        "现价 ¥${fmtPlain(cur)} → 新价 ¥${fmtPlain(rounded)}(划线价将设为 ¥${fmtPlain(rounded * 2)})\n只影响后续新订单,已下单包裹价格不变"
-                    )
-                    .setPositiveButton("取整改价") { _, _ ->
-                        lifecycleScope.launch { roundUpPrice(sku, cur) }
-                    }
-                    .setNegativeButton("取消", null)
-                    .show()
+                showStyledConfirmDialog(
+                    title = "将 SKU $sku 的上架价向上取整?",
+                    message = "现价 ¥${fmtPlain(cur)} → 新价 ¥${fmtPlain(rounded)}(划线价将设为 ¥${fmtPlain(rounded * 2)})\n只影响后续新订单,已下单包裹价格不变",
+                    confirmText = "取整改价",
+                ) {
+                    lifecycleScope.launch { roundUpPrice(sku, cur) }
+                }
             }
             ops.addView(roundBtn)
             box.addView(ops)

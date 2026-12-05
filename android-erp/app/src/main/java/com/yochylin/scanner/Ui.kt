@@ -490,6 +490,109 @@ fun Context.showStyledConfirmDialog(
 }
 
 /**
+ * 单选列表对话框(与 showStyledConfirmDialog 同风格):
+ * 白色圆角卡片 + 粗体标题 + 浅灰圆角选项组 + 右下取消。
+ * @param title 标题
+ * @param options 选项文案
+ * @param selectedIndex 当前选中项(-1=无)
+ * @param onSelect 选中回调(点击后自动关闭)
+ */
+fun Context.showStyledChoiceDialog(
+    title: String,
+    options: List<String>,
+    selectedIndex: Int = -1,
+    onSelect: (Int) -> Unit,
+) {
+    val density = resources.displayMetrics.density
+    fun dp(v: Int) = (v * density + 0.5f).toInt()
+
+    lateinit var dialog: Dialog
+    val optionBox = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = GradientDrawable().apply {
+            setColor(0xFFF7F8FA.toInt())
+            cornerRadius = dp(10).toFloat()
+        }
+        setPadding(dp(6), dp(6), dp(6), dp(6))
+    }
+    options.forEachIndexed { index, label ->
+        val selected = index == selectedIndex
+        optionBox.addView(TextView(this@showStyledChoiceDialog).apply {
+            text = label
+            textSize = 14f
+            gravity = Gravity.CENTER_VERTICAL
+            setTextColor(if (selected) 0xFF165DFF.toInt() else 0xFF1D2129.toInt())
+            if (selected) setTypeface(null, Typeface.BOLD)
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            background = GradientDrawable().apply {
+                setColor(if (selected) Color.WHITE else Color.TRANSPARENT)
+                cornerRadius = dp(8).toFloat()
+                if (selected) setStroke(dp(1), 0xFF165DFF.toInt())
+            }
+            setOnClickListener {
+                dialog.dismiss()
+                onSelect(index)
+            }
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { if (index > 0) topMargin = dp(2) })
+    }
+
+    val cancelBtn = TextView(this).apply {
+        text = "取消"
+        textSize = 14f
+        setTextColor(0xFF4E5969.toInt())
+        setPadding(dp(22), dp(9), dp(22), dp(9))
+        setRoundedBg(0xFFF2F3F5.toInt(), 9f)
+        setOnClickListener { dialog.dismiss() }
+    }
+    val btnRow = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.END
+        addView(cancelBtn)
+    }
+    // 选项多时限制高度并滚动,避免小屏弹窗超出屏幕
+    val optionScroll = ScrollView(this).apply {
+        isFillViewport = false
+        addView(optionBox)
+    }
+
+    val root = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(20), dp(20), dp(20), dp(20))
+        addView(TextView(this@showStyledChoiceDialog).apply {
+            text = title
+            textSize = 17f
+            setTextColor(0xFF1D2129.toInt())
+            setTypeface(null, Typeface.BOLD)
+        })
+        addView(optionScroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            if (options.size > 8) (resources.displayMetrics.heightPixels * 0.5f).toInt()
+            else LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(16) })
+        addView(btnRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(16) })
+    }
+
+    dialog = Dialog(this)
+    dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+    dialog.setContentView(root)
+    dialog.setCanceledOnTouchOutside(true)
+    dialog.window?.apply {
+        setBackgroundDrawable(GradientDrawable().apply {
+            setColor(Color.WHITE)
+            cornerRadius = dp(16).toFloat()
+        })
+        setLayout((resources.displayMetrics.widthPixels * 0.90).toInt(), WindowManager.LayoutParams.WRAP_CONTENT)
+    }
+    dialog.show()
+}
+
+/**
  * 单输入框编辑对话框(2026-11-28,风格对齐订单处理页「编辑标签/备注」弹窗):
  * 圆角卡片 + 标题/副标题 + 分区小标签 + 灰色圆角输入框 + 右下取消/保存 + 可选左侧清除。
  * @param title 标题

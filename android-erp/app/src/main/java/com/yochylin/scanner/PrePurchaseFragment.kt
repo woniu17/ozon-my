@@ -108,13 +108,13 @@ class PrePurchaseFragment : Fragment() {
     }
 
     private fun updateTabStyle() {
-        val density = resources.displayMetrics.density
-        fun dp(v: Int) = (v * density + 0.5f).toInt()
+        // 与订单处理页 Tab 保持同一套样式:选中蓝底白字,未选中白底灰字
         for ((tv, key) in listOf(tabAll to "all", tabPending to "pending", tabReceived to "received")) {
             val active = currentTab == key
-            tv.setTextColor(Color.parseColor(if (active) "#165dff" else "#86909c"))
-            tv.setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
-            tv.setRoundedBg(if (active) Color.parseColor("#e8f3ff") else Color.TRANSPARENT, 8f)
+            tv.setTextColor(Color.parseColor(if (active) "#ffffff" else "#4e5969"))
+            tv.setTypeface(null, Typeface.NORMAL)
+            tv.setPadding(dp(14), dp(7), dp(14), dp(7))
+            tv.setBackgroundResource(if (active) R.drawable.tab_active_bg else R.drawable.tab_normal_bg)
         }
     }
 
@@ -212,12 +212,12 @@ class PrePurchaseFragment : Fragment() {
         val ctx = requireContext()
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            setRoundedBg(Color.WHITE, 10f)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setBackgroundResource(R.drawable.bg_card)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(8) }
+            ).apply { bottomMargin = dp(12) }
         }
         val head = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -227,14 +227,15 @@ class PrePurchaseFragment : Fragment() {
             text = platformLabel(row.platform)
             setTextColor(Color.parseColor("#165dff"))
             textSize = 11f
-            setRoundedBg(Color.parseColor("#eef4ff"), 4f)
-            setPadding(dp(6), dp(2), dp(6), dp(2))
+            setBackgroundResource(R.drawable.bg_tag_blue)
+            setPadding(dp(8), dp(3), dp(8), dp(3))
         })
         head.addView(TextView(ctx).apply {
             text = row.purchaseSn.ifBlank { "#${row.id}" }
             setTextColor(Color.parseColor("#1f2329"))
-            textSize = 12f
+            textSize = 14f
             typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
             setPadding(dp(8), 0, 0, 0)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })

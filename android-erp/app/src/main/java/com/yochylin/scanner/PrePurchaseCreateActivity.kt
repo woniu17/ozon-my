@@ -68,6 +68,7 @@ class PrePurchaseCreateActivity : ComponentActivity() {
         searchInput = findViewById(R.id.ppcSearchInput)
         hintTv = findViewById(R.id.ppcHint)
         listContainer = findViewById(R.id.ppcList)
+        findViewById<TextView>(R.id.ppcBack).setOnClickListener { finish() }
         findViewById<TextView>(R.id.ppcRefresh).setOnClickListener { loadOrders() }
         findViewById<TextView>(R.id.ppcCancel).setOnClickListener { finish() }
         findViewById<TextView>(R.id.ppcSubmit).setOnClickListener { submit() }
@@ -106,14 +107,15 @@ class PrePurchaseCreateActivity : ComponentActivity() {
                 text = p.label
                 textSize = 13f
                 gravity = Gravity.CENTER
-                setPadding(dp(18), dp(8), dp(18), dp(8))
-                setTextColor(Color.parseColor(if (active) "#165dff" else "#4e5969"))
-                setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
-                setRoundedBg(if (active) Color.parseColor("#e8f3ff") else Color.TRANSPARENT, 8f)
+                setPadding(dp(14), dp(7), dp(14), dp(7))
+                // 与订单处理页 Tab 统一:选中蓝底白字,未选中白底灰字
+                setTextColor(Color.parseColor(if (active) "#ffffff" else "#4e5969"))
+                setTypeface(null, Typeface.NORMAL)
+                setBackgroundResource(if (active) R.drawable.tab_active_bg else R.drawable.tab_normal_bg)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { rightMargin = dp(6) }
+                ).apply { rightMargin = dp(8) }
                 setOnClickListener {
                     if (currentPlatform == p.key) return@setOnClickListener
                     currentPlatform = p.key
@@ -143,8 +145,9 @@ class PrePurchaseCreateActivity : ComponentActivity() {
                 textSize = 12f
                 gravity = Gravity.CENTER
                 setPadding(dp(14), dp(5), dp(14), dp(5))
-                setTextColor(Color.parseColor(if (active) "#165dff" else "#86909c"))
-                setRoundedBg(if (active) Color.parseColor("#eef4ff") else Color.parseColor("#f2f3f5"), 999f)
+                // 与订单处理页快捷筛选 chip 统一
+                setTextColor(Color.parseColor(if (active) "#165dff" else "#4e5969"))
+                setRoundedBg(if (active) Color.parseColor("#e8f0ff") else Color.parseColor("#f2f3f5"), 12f)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
@@ -246,12 +249,12 @@ class PrePurchaseCreateActivity : ComponentActivity() {
         for ((idx, o) in orders.withIndex()) {
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                setRoundedBg(Color.WHITE, 10f)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                setBackgroundResource(R.drawable.bg_card)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(8) }
+                ).apply { bottomMargin = dp(12) }
             }
             val head = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -327,8 +330,8 @@ class PrePurchaseCreateActivity : ComponentActivity() {
                 setText(o.logisticsEdit.ifBlank { o.logisticsNo })
                 textSize = 12f
                 inputType = InputType.TYPE_CLASS_TEXT
-                setPadding(dp(8), dp(6), dp(8), dp(6))
-                setBackgroundColor(Color.parseColor("#f7f8fa"))
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                setBackgroundResource(R.drawable.bg_edit)
                 addTextChangedListener(object : android.text.TextWatcher {
                     override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
                     override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) { o.logisticsEdit = s?.toString() ?: "" }

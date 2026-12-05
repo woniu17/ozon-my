@@ -19,8 +19,8 @@ android {
         applicationId "com.yochylin.scanner"
         minSdk 24
         targetSdk 35
-        versionCode 203
-        versionName "6.61"
+        versionCode 205
+        versionName "6.63"
         // Ozon 卖家后台域名(2026-12 起为 seller.lotmi.cn;旧 ozonru.cn/ozon.ru 仍兼容,改这里重新构建即可)
         buildConfigField "String", "OZON_SELLER_BASE_URL", "\"https://seller.lotmi.cn\""
     }
