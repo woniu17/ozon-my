@@ -27,7 +27,7 @@
     <div class="card">
       <div v-if="loading" class="list-empty">加载中…</div>
       <div v-else-if="!items.length" class="list-empty">
-        {{ tab === 'pending' ? '暂无待收货预采购' : tab === 'received' ? '暂无已签收预采购' : '暂无预采购订单' }}
+        {{ tab === 'pending' ? '暂无待收货预采购' : tab === 'received' ? '暂无已签收预采购' : tab === 'used' ? '暂无已使用预采购' : '暂无预采购订单' }}
       </div>
       <table v-else class="pre-table">
         <thead>
@@ -38,7 +38,7 @@
             <th>商品</th>
             <th class="num">金额</th>
             <th>状态</th>
-            <th>签收时间</th>
+            <th>签收/使用时间</th>
             <th class="ops">操作</th>
           </tr>
         </thead>
@@ -74,14 +74,18 @@
             </td>
             <td class="num">{{ fmtMoney(row.paymentAmount) }}</td>
             <td>
-              <span class="status-tag" :class="row.receiveStatus === 'received' ? 'st-ok' : 'st-pending'">
-                {{ row.receiveStatus === 'received' ? '已签收' : '待收货' }}
+              <span
+                class="status-tag"
+                :class="row.receiveStatus === 'received' ? 'st-ok' : row.receiveStatus === 'used' ? 'st-used' : 'st-pending'"
+              >
+                {{ row.receiveStatus === 'received' ? '已签收' : row.receiveStatus === 'used' ? '已使用' : '待收货' }}
               </span>
             </td>
-            <td class="muted">{{ row.receivedAt ? fmtTime(row.receivedAt) : '—' }}</td>
+            <td class="muted">{{ row.receiveStatus === 'used' && row.usedAt ? '使用 ' + fmtTime(row.usedAt) : row.receivedAt ? fmtTime(row.receivedAt) : '—' }}</td>
             <td class="ops">
               <button v-if="row.receiveStatus === 'pending'" class="btn btn-ghost btn-sm" :disabled="updatingRowId === row.id" @click="updateLogistics(row)">{{ updatingRowId === row.id ? '更新中…' : '更新物流' }}</button>
               <button v-if="row.receiveStatus === 'pending'" class="btn btn-primary btn-sm" @click="receiveOne(row)">签收</button>
+              <button v-if="row.receiveStatus === 'received'" class="btn btn-ghost btn-sm" @click="useOne(row)">已使用完</button>
               <button class="btn btn-danger btn-sm" @click="removeRow(row)">删除</button>
             </td>
           </tr>
@@ -222,7 +226,7 @@ import { ref, reactive, computed, nextTick, onMounted } from 'vue';
 import AppModal from '../components/AppModal.vue';
 import AppPager from '../components/AppPager.vue';
 import { useToast } from '../components/useToast.js';
-import { listPrePurchases, createPrePurchase, deletePrePurchase, receivePrePurchase, receiveByCode, checkLinked, syncTrace, syncTraceRow } from '../api/pre-purchase.js';
+import { listPrePurchases, createPrePurchase, deletePrePurchase, receivePrePurchase, receiveByCode, usePrePurchase, checkLinked, syncTrace, syncTraceRow } from '../api/pre-purchase.js';
 import { getPlatformOrders, searchPlatformOrder, getPlatformOrdersStatus } from '../api/order-process.js';
 
 const { show } = useToast();
@@ -231,6 +235,7 @@ const TABS = [
   { key: 'all', label: '全部' },
   { key: 'pending', label: '待收货' },
   { key: 'received', label: '签收' },
+  { key: 'used', label: '已使用' },
 ];
 const PLATFORM_LABEL = { pdd: '拼多多', yangkeduo: '拼多多', ali1688: '1688', '1688': '1688', taobao: '淘宝', xianyu: '咸鱼', other: '手工' };
 function platformLabel(p) { return PLATFORM_LABEL[p] || p || '—'; }
@@ -250,7 +255,7 @@ const total = ref(0);
 const page = ref(1);
 const pageSize = ref(20);
 const loading = ref(false);
-const counts = reactive({ all: 0, pending: 0, received: 0 });
+const counts = reactive({ all: 0, pending: 0, received: 0, used: 0 });
 
 async function loadList() {
   loading.value = true;
@@ -273,6 +278,14 @@ async function receiveOne(row) {
   try {
     await receivePrePurchase({ ids: [row.id], by: 'manual' });
     show('已签收', 'success');
+    loadList();
+  } catch (e) { show(e.message || String(e), 'error'); }
+}
+
+async function useOne(row) {
+  try {
+    await usePrePurchase([row.id]);
+    show('已标记使用', 'success');
     loadList();
   } catch (e) { show(e.message || String(e), 'error'); }
 }
@@ -627,6 +640,7 @@ onMounted(loadList);
 .status-tag { border-radius: 999px; padding: 2px 10px; font-size: 12px; }
 .st-ok { color: #0b7a2d; background: #e8ffea; }
 .st-pending { color: #d97706; background: #fff7e6; }
+.st-used { color: #4e5969; background: #f2f3f5; }
 .goods-line { display: flex; gap: 6px; }
 .goods-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .goods-qty { color: #f53f3f; flex-shrink: 0; }

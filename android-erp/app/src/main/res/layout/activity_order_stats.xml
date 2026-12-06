@@ -9,11 +9,11 @@
     <!-- 顶部标题栏：白底 -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="56dp"
+        android:layout_height="52dp"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:background="#ffffff"
-        android:paddingHorizontal="8dp">
+        android:background="@color/card_bg"
+        android:paddingHorizontal="12dp">
 
         <TextView
             android:id="@+id/statsBackBtn"
@@ -21,10 +21,8 @@
             android:layout_height="wrap_content"
             android:text="‹ 返回"
             android:textColor="@color/primary"
-            android:textSize="16sp"
-            android:textStyle="bold"
-            android:paddingHorizontal="8dp"
-            android:paddingVertical="12dp" />
+            android:textSize="15sp"
+            android:padding="8dp" />
 
         <TextView
             android:layout_width="0dp"
@@ -32,9 +30,9 @@
             android:layout_weight="1"
             android:text="订单统计"
             android:textColor="@color/text_primary"
-            android:textSize="17sp"
+            android:textSize="18sp"
             android:textStyle="bold"
-            android:gravity="center" />
+            android:gravity="start" />
 
         <TextView
             android:id="@+id/statsLogoutBtn"
@@ -43,8 +41,7 @@
             android:text="退出"
             android:textColor="@color/text_muted"
             android:textSize="13sp"
-            android:paddingHorizontal="8dp"
-            android:paddingVertical="12dp" />
+            android:padding="8dp" />
     </LinearLayout>
 
     <!-- 标题栏分隔线 -->

@@ -64,6 +64,8 @@ function rowToItem(r) {
     receiveStatus: r.receive_status,
     receivedAt: r.received_at,
     receivedBy: r.received_by,
+    usedAt: r.used_at || null,
+    linkedPackages: getLinkedPackages(r.platform, r.purchase_sn),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     items: goods,
@@ -83,7 +85,7 @@ router.get('/admin/api/pre-purchase/list', (req, res, next) => {
     const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize) || 20));
     const where = [];
     const args = [];
-    if (tab === 'pending' || tab === 'received') {
+    if (tab === 'pending' || tab === 'received' || tab === 'used') {
       where.push('receive_status = ?');
       args.push(tab);
     }
@@ -96,22 +98,31 @@ router.get('/admin/api/pre-purchase/list', (req, res, next) => {
     const total = db.prepare(`SELECT COUNT(*) AS n FROM op_pre_purchase ${whereSql}`).get(...args).n;
     const rows = db
       .prepare(
-        `SELECT * FROM op_pre_purchase ${whereSql} ORDER BY (receive_status='pending') DESC, id DESC LIMIT ? OFFSET ?`
+        `SELECT * FROM op_pre_purchase ${whereSql}
+         ORDER BY CASE receive_status WHEN 'pending' THEN 0 WHEN 'received' THEN 1 ELSE 2 END, id DESC
+         LIMIT ? OFFSET ?`
       )
       .all(...args, pageSize, (page - 1) * pageSize);
     const counts = db
       .prepare(
-        `SELECT SUM(CASE WHEN receive_status='received' THEN 1 ELSE 0 END) AS received, COUNT(*) AS allN FROM op_pre_purchase`
+        `SELECT COUNT(*) AS allN,
+                SUM(CASE WHEN receive_status='pending' THEN 1 ELSE 0 END) AS pending,
+                SUM(CASE WHEN receive_status='received' THEN 1 ELSE 0 END) AS received,
+                SUM(CASE WHEN receive_status='used' THEN 1 ELSE 0 END) AS used
+           FROM op_pre_purchase`
       )
       .get();
-    const all = Number(counts.allN) || 0;
-    const received = Number(counts.received) || 0;
     res.json(ok({
       items: rows.map(rowToItem),
       total,
       page,
       pageSize,
-      counts: { all, pending: all - received, received },
+      counts: {
+        all: Number(counts.allN) || 0,
+        pending: Number(counts.pending) || 0,
+        received: Number(counts.received) || 0,
+        used: Number(counts.used) || 0,
+      },
     }));
   } catch (e) {
     next(e);
@@ -124,6 +135,39 @@ const PURCHASE_PLATFORM = {
   ali1688: '1688', '1688': '1688',
   taobao: 'taobao', xianyu: 'xianyu', other: 'other',
 };
+
+/** 预采购平台单号 → 已关联的 Ozon 包裹/货件(2026-12,列表展示用) */
+let _linkedPackagesStmt = null;
+function getLinkedPackages(platform, purchaseSn) {
+  const plat = PURCHASE_PLATFORM[String(platform || '').toLowerCase()] || String(platform || '');
+  const sn = String(purchaseSn || '').trim();
+  if (!plat || !sn) return [];
+  try {
+    if (!_linkedPackagesStmt) {
+      _linkedPackagesStmt = db.prepare(
+        `SELECT DISTINCT p.id, p.package_no, p.operate_status,
+                o.posting_number, o.order_number, o.status AS ozon_status
+           FROM op_purchase_order po
+           JOIN op_purchase_link pl ON pl.purchase_order_id = po.id AND pl.package_id IS NOT NULL
+           JOIN op_package p ON p.id = pl.package_id
+           JOIN op_ozon_order o ON o.id = p.ozon_order_id
+          WHERE po.platform = ? AND po.purchase_sn = ?
+          ORDER BY p.id DESC`
+      );
+    }
+    return _linkedPackagesStmt.all(plat, sn).map((r) => ({
+      id: r.id,
+      packageNo: r.package_no,
+      postingNumber: r.posting_number,
+      orderNumber: r.order_number,
+      operateStatus: r.operate_status,
+      ozonStatus: r.ozon_status,
+    }));
+  } catch (e) {
+    logger.warn({ platform, purchaseSn: sn, err: e?.message }, '[pre-purchase] 查询关联包裹失败');
+    return [];
+  }
+}
 
 // ── 批量检查平台订单是否已关联 Ozon 包裹(2026-11-16)──
 // body: { items: [{ platform, purchaseSn }] } → { linked: { "platform:sn": packageCount } }
@@ -239,6 +283,19 @@ function markReceived(ids, by) {
   return r.changes || 0;
 }
 
+/** 内部:标记已使用(仅已签收可标记,幂等) */
+function markUsed(ids) {
+  const list = (ids || []).map(Number).filter((x) => Number.isFinite(x) && x > 0);
+  if (!list.length) return 0;
+  const now = nowIso();
+  const ph = list.map(() => '?').join(',');
+  const r = db.prepare(
+    `UPDATE op_pre_purchase SET receive_status='used', used_at=?, updated_at=?
+     WHERE id IN (${ph}) AND receive_status='received'`
+  ).run(now, now, ...list);
+  return r.changes || 0;
+}
+
 // ── 签收(ids 或 logisticsNo)──
 router.post('/admin/api/pre-purchase/receive', (req, res, next) => {
   try {
@@ -254,6 +311,17 @@ router.post('/admin/api/pre-purchase/receive', (req, res, next) => {
     }
     const changed = markReceived(ids, b.by || 'manual');
     res.json(ok({ received: changed }));
+  } catch (e) {
+    next(e);
+  }
+});
+
+// ── 标记已使用完(签收后的预采购)──
+router.post('/admin/api/pre-purchase/use', (req, res, next) => {
+  try {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const changed = markUsed(ids);
+    res.json(ok({ used: changed }));
   } catch (e) {
     next(e);
   }

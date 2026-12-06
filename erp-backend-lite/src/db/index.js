@@ -254,6 +254,7 @@ async function ensureMigrations() {
       addCol('trace_json', 'TEXT');
       addCol('last_trace_at', 'TEXT');
       addCol('last_trace_desc', 'TEXT');
+      addCol('used_at', 'TEXT');
     }
   } catch (e) {
     console.error('[db] migration op_pre_purchase trace columns failed:', e?.message || e);

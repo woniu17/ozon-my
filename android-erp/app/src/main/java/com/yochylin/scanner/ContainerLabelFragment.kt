@@ -158,16 +158,16 @@ class ContainerLabelFragment : Fragment() {
 
     private fun updateTabUi() {
         if (isPending) {
-            tabPending.setBackgroundResource(R.drawable.bg_tab_segment_active)
+            tabPending.setBackgroundResource(R.drawable.tab_active_bg)
             tabPending.setTextColor(Color.parseColor("#ffffff"))
-            tabDone.setBackgroundResource(R.drawable.bg_tab_segment_inactive)
-            tabDone.setTextColor(Color.parseColor("#86909c"))
+            tabDone.setBackgroundResource(R.drawable.tab_normal_bg)
+            tabDone.setTextColor(Color.parseColor("#4e5969"))
             printerBar.visibility = View.VISIBLE
         } else {
-            tabDone.setBackgroundResource(R.drawable.bg_tab_segment_active)
+            tabDone.setBackgroundResource(R.drawable.tab_active_bg)
             tabDone.setTextColor(Color.parseColor("#ffffff"))
-            tabPending.setBackgroundResource(R.drawable.bg_tab_segment_inactive)
-            tabPending.setTextColor(Color.parseColor("#86909c"))
+            tabPending.setBackgroundResource(R.drawable.tab_normal_bg)
+            tabPending.setTextColor(Color.parseColor("#4e5969"))
             printerBar.visibility = View.GONE
         }
     }

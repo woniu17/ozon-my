@@ -15,11 +15,6 @@
         android:background="@color/card_bg"
         android:paddingHorizontal="12dp">
 
-        <View
-            android:layout_width="10dp"
-            android:layout_height="10dp"
-            android:background="@drawable/bg_dot_primary" />
-
         <TextView
             android:layout_width="0dp"
             android:layout_height="wrap_content"
@@ -27,8 +22,7 @@
             android:text="发运管理"
             android:textColor="@color/text_primary"
             android:textSize="18sp"
-            android:textStyle="bold"
-            android:layout_marginStart="8dp" />
+            android:textStyle="bold" />
 
         <TextView
             android:id="@+id/refreshBtn"
@@ -50,7 +44,7 @@
             android:textSize="12sp"
             android:textStyle="bold"
             android:textColor="#86909c"
-            android:background="#f2f3f5"
+            android:background="@drawable/bg_btn_ghost"
             android:paddingHorizontal="10dp"
             android:paddingVertical="5dp" />
     </LinearLayout>
@@ -70,24 +64,23 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="待处理"
-            android:textSize="15sp"
-            android:textStyle="bold"
-            android:textColor="@color/primary"
-            android:background="@drawable/bg_tab_segment_active"
-            android:paddingHorizontal="16dp"
-            android:paddingVertical="6dp" />
+            android:textSize="13sp"
+            android:textColor="#ffffff"
+            android:background="@drawable/tab_active_bg"
+            android:paddingHorizontal="14dp"
+            android:paddingVertical="7dp" />
 
         <TextView
             android:id="@+id/tabDone"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="已完成"
-            android:textSize="15sp"
-            android:textColor="#86909c"
-            android:layout_marginStart="12dp"
-            android:background="@drawable/bg_tab_segment_inactive"
-            android:paddingHorizontal="16dp"
-            android:paddingVertical="6dp" />
+            android:textSize="13sp"
+            android:textColor="#4e5969"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/tab_normal_bg"
+            android:paddingHorizontal="14dp"
+            android:paddingVertical="7dp" />
     </LinearLayout>
 
     <!-- 列表区 -->

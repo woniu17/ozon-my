@@ -1,7 +1,7 @@
 // 预采购 API(2026-11-16):提前采购、暂不绑定 Ozon 订单;到货后扫描快递单号签收。
 import * as request from './request.js';
 
-/** 预采购列表 tab=all|pending|received */
+/** 预采购列表 tab=all|pending|received|used */
 export function listPrePurchases(params) {
   return request.get('/admin/api/pre-purchase/list', params);
 }
@@ -24,6 +24,11 @@ export function deletePrePurchase(id) {
 /** 签收(ids 或 logisticsNo) */
 export function receivePrePurchase(body) {
   return request.post('/admin/api/pre-purchase/receive', body);
+}
+
+/** 标记已使用完(仅已签收记录) */
+export function usePrePurchase(ids) {
+  return request.post('/admin/api/pre-purchase/use', { ids });
 }
 
 /** 扫描签收用:按快递单号查 pending 预采购(不签收) */

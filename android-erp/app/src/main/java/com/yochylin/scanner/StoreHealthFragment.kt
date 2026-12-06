@@ -231,8 +231,8 @@ class StoreHealthFragment : Fragment() {
         val color = indexColor(idx)
         return LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setRoundedBgStroke(Color.WHITE, Color.parseColor("#E9EDF3"), 14f, 1f)
-            setPadding(dp(12).toInt(), dp(10).toInt(), dp(12).toInt(), dp(8).toInt())
+            setBackgroundResource(R.drawable.bg_card)
+            setPadding(dp(14).toInt(), dp(12).toInt(), dp(14).toInt(), dp(12).toInt())
 
             // 单行:店名 + 指数% + 罚款 + 归零预测,全部左对齐,固定列宽对齐
             // (指标值占位 xxx.xx%,罚款占位 ¥xxxx.xx,时间段以页顶为准,不再逐店展示)
@@ -415,7 +415,7 @@ class StoreHealthFragment : Fragment() {
     private fun cardContainer(): LinearLayout {
         return LinearLayout(requireContext()).apply {
             orientation = LinearLayout.VERTICAL
-            setRoundedBgStroke(Color.WHITE, Color.parseColor("#E9EDF3"), 16f, 1f)
+            setBackgroundResource(R.drawable.bg_card)
             setPadding(dp(14).toInt(), dp(12).toInt(), dp(14).toInt(), dp(12).toInt())
         }
     }

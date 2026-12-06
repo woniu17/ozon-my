@@ -33,7 +33,7 @@
             android:textColor="@color/text_primary"
             android:textSize="18sp"
             android:textStyle="bold"
-            android:gravity="center" />
+            android:gravity="start" />
 
         <TextView
             android:id="@+id/purchaseRefreshBtn"

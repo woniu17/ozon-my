@@ -268,7 +268,7 @@ class FinanceFragment : Fragment() {
         tv.setTextColor(if (active) Color.WHITE else Color.parseColor("#4e5969"))
         tv.setRoundedBg(
             if (active) Color.parseColor(COLOR_PRIMARY) else Color.parseColor("#f2f3f5"),
-            16f
+            12f
         )
     }
 
@@ -503,9 +503,8 @@ class FinanceFragment : Fragment() {
     private fun addGroupCard(container: LinearLayout, title: String, g: GroupAgg, group: String) {
         val card = LinearLayout(requireContext()).apply {
             orientation = LinearLayout.VERTICAL
-            setRoundedBg(Color.WHITE, 16f)
-            elevation = dp(2f)
-            setPadding(dp(16).toInt(), dp(14).toInt(), dp(16).toInt(), dp(14).toInt())
+            setBackgroundResource(R.drawable.bg_card)
+            setPadding(dp(14).toInt(), dp(12).toInt(), dp(14).toInt(), dp(12).toInt())
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -669,9 +668,8 @@ class FinanceFragment : Fragment() {
     private fun addNonOrderCard(container: LinearLayout, n: com.yochylin.scanner.model.NonOrderAgg) {
         val card = LinearLayout(requireContext()).apply {
             orientation = LinearLayout.VERTICAL
-            setRoundedBg(Color.WHITE, 16f)
-            elevation = dp(2f)
-            setPadding(dp(16).toInt(), dp(14).toInt(), dp(16).toInt(), dp(14).toInt())
+            setBackgroundResource(R.drawable.bg_card)
+            setPadding(dp(14).toInt(), dp(12).toInt(), dp(14).toInt(), dp(12).toInt())
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT

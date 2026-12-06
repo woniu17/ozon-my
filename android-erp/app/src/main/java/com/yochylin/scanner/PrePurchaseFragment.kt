@@ -38,6 +38,7 @@ class PrePurchaseFragment : Fragment() {
     private lateinit var tabAll: TextView
     private lateinit var tabPending: TextView
     private lateinit var tabReceived: TextView
+    private lateinit var tabUsed: TextView
     private lateinit var summaryTv: TextView
     private lateinit var listScroll: ScrollView
     private lateinit var listContainer: LinearLayout
@@ -46,6 +47,12 @@ class PrePurchaseFragment : Fragment() {
     private val rows = mutableListOf<Row>()
 
     private data class TraceNode(val acceptTime: String, val remark: String)
+    private data class LinkedPackage(
+        val packageNo: String,
+        val postingNumber: String,
+        val orderNumber: String,
+        val operateStatus: String,
+    )
     private data class Row(
         val id: Long,
         val platform: String,
@@ -56,10 +63,12 @@ class PrePurchaseFragment : Fragment() {
         val paymentAmount: Double,
         val receiveStatus: String,
         val receivedAt: String,
+        val usedAt: String,
         val itemSummary: String,
         val trace: List<TraceNode>,
         val lastTraceAt: String,
         val lastTraceDesc: String,
+        val linkedPackages: List<LinkedPackage>,
     )
 
     private val scanLauncher = registerForActivityResult(
@@ -86,6 +95,7 @@ class PrePurchaseFragment : Fragment() {
         tabAll = view.findViewById(R.id.preTabAll)
         tabPending = view.findViewById(R.id.preTabPending)
         tabReceived = view.findViewById(R.id.preTabReceived)
+        tabUsed = view.findViewById(R.id.preTabUsed)
         summaryTv = view.findViewById(R.id.preSummary)
         listScroll = view.findViewById(R.id.preListScroll)
         listContainer = view.findViewById(R.id.preList)
@@ -93,6 +103,7 @@ class PrePurchaseFragment : Fragment() {
         tabAll.setOnClickListener { switchTab("all") }
         tabPending.setOnClickListener { switchTab("pending") }
         tabReceived.setOnClickListener { switchTab("received") }
+        tabUsed.setOnClickListener { switchTab("used") }
         view.findViewById<TextView>(R.id.preCreateBtn).setOnClickListener { openCreate() }
         view.findViewById<TextView>(R.id.preScanReceiveBtn).setOnClickListener { startScanReceive() }
 
@@ -109,7 +120,12 @@ class PrePurchaseFragment : Fragment() {
 
     private fun updateTabStyle() {
         // 与订单处理页 Tab 保持同一套样式:选中蓝底白字,未选中白底灰字
-        for ((tv, key) in listOf(tabAll to "all", tabPending to "pending", tabReceived to "received")) {
+        for ((tv, key) in listOf(
+            tabAll to "all",
+            tabPending to "pending",
+            tabReceived to "received",
+            tabUsed to "used",
+        )) {
             val active = currentTab == key
             tv.setTextColor(Color.parseColor(if (active) "#ffffff" else "#4e5969"))
             tv.setTypeface(null, Typeface.NORMAL)
@@ -155,6 +171,18 @@ class PrePurchaseFragment : Fragment() {
                             val to = tel.asJsonObject
                             trace.add(TraceNode(to.optString("acceptTime"), to.optString("remark")))
                         }
+                        val linked = mutableListOf<LinkedPackage>()
+                        o.getAsJsonArray("linkedPackages")?.forEach { lel ->
+                            val lo = lel.asJsonObject
+                            linked.add(
+                                LinkedPackage(
+                                    packageNo = lo.optString("packageNo"),
+                                    postingNumber = lo.optString("postingNumber"),
+                                    orderNumber = lo.optString("orderNumber"),
+                                    operateStatus = lo.optString("operateStatus"),
+                                )
+                            )
+                        }
                         rows.add(
                             Row(
                                 id = o.optLong("id"),
@@ -166,10 +194,12 @@ class PrePurchaseFragment : Fragment() {
                                 paymentAmount = o.optDouble("paymentAmount"),
                                 receiveStatus = o.optString("receiveStatus"),
                                 receivedAt = o.optString("receivedAt"),
+                                usedAt = o.optString("usedAt"),
                                 itemSummary = summary.toString(),
                                 trace = trace,
                                 lastTraceAt = o.optString("lastTraceAt"),
                                 lastTraceDesc = o.optString("lastTraceDesc"),
+                                linkedPackages = linked,
                             )
                         )
                     }
@@ -178,7 +208,8 @@ class PrePurchaseFragment : Fragment() {
                 val all = counts?.optInt("all") ?: rows.size
                 val pending = counts?.optInt("pending") ?: rows.count { it.receiveStatus == "pending" }
                 val received = counts?.optInt("received") ?: rows.count { it.receiveStatus == "received" }
-                summaryTv.text = "共 $all 笔 · 待收货 $pending · 已签收 $received"
+                val used = counts?.optInt("used") ?: rows.count { it.receiveStatus == "used" }
+                summaryTv.text = "共 $all 笔 · 待收货 $pending · 已签收 $received · 已使用 $used"
                 renderList()
             } catch (e: Exception) {
                 rows.clear()
@@ -196,6 +227,7 @@ class PrePurchaseFragment : Fragment() {
                 text = when (currentTab) {
                     "pending" -> "暂无待收货预采购"
                     "received" -> "暂无已签收预采购"
+                    "used" -> "暂无已使用预采购"
                     else -> "暂无预采购订单"
                 }
                 setTextColor(Color.parseColor("#a6abb3"))
@@ -248,10 +280,15 @@ class PrePurchaseFragment : Fragment() {
             })
         }
         head.addView(TextView(ctx).apply {
-            text = if (row.receiveStatus == "received") "已签收" else "待收货"
-            setTextColor(Color.parseColor(if (row.receiveStatus == "received") "#0b7a2d" else "#d97706"))
+            val (label, fg, bg) = when (row.receiveStatus) {
+                "received" -> Triple("已签收", "#0b7a2d", "#e8ffea")
+                "used" -> Triple("已使用", "#4e5969", "#f2f3f5")
+                else -> Triple("待收货", "#d97706", "#fff7e6")
+            }
+            text = label
+            setTextColor(Color.parseColor(fg))
             textSize = 11f
-            setRoundedBg(Color.parseColor(if (row.receiveStatus == "received") "#e8ffea" else "#fff7e6"), 6f)
+            setRoundedBg(Color.parseColor(bg), 6f)
             setPadding(dp(8), dp(2), dp(8), dp(2))
         })
         card.addView(head)
@@ -325,14 +362,78 @@ class PrePurchaseFragment : Fragment() {
                 setPadding(dp(14), dp(5), dp(14), dp(5))
                 setOnClickListener { manualReceive(row) }
             })
-        } else if (row.receivedAt.isNotBlank()) {
+        } else if (row.receiveStatus == "received") {
+            // 签收后:可标记「已使用完」
             meta.addView(TextView(ctx).apply {
-                text = fmtTime(row.receivedAt)
-                setTextColor(Color.parseColor("#86909c"))
-                textSize = 11f
+                text = "已使用完"
+                setTextColor(Color.parseColor("#165dff"))
+                textSize = 12f
+                setRoundedBg(Color.parseColor("#eef4ff"), 8f)
+                setPadding(dp(12), dp(5), dp(12), dp(5))
+                setOnClickListener { markRowUsed(row) }
             })
         }
         card.addView(meta)
+
+        // 签收/使用时间
+        val timeLine = when {
+            row.receiveStatus == "used" ->
+                "签收:${row.receivedAt.takeIf { it.isNotBlank() }?.let { fmtTime(it) } ?: "—"} · 已使用:${row.usedAt.takeIf { it.isNotBlank() }?.let { fmtTime(it) } ?: "—"}"
+            row.receivedAt.isNotBlank() -> "签收时间:${fmtTime(row.receivedAt)}"
+            else -> ""
+        }
+        if (timeLine.isNotBlank()) {
+            card.addView(TextView(ctx).apply {
+                text = timeLine
+                setTextColor(Color.parseColor("#86909c"))
+                textSize = 11f
+                setPadding(0, dp(4), 0, 0)
+            })
+        }
+
+        // 已关联的 Ozon 包裹(2026-12):按平台采购单号反查采购关联
+        if (row.linkedPackages.isNotEmpty()) {
+            val linkedBox = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+                setRoundedBg(Color.parseColor("#f7f8fa"), 8f)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(6) }
+            }
+            linkedBox.addView(TextView(ctx).apply {
+                text = "已关联 Ozon 包裹 (${row.linkedPackages.size})"
+                setTextColor(Color.parseColor("#165dff"))
+                textSize = 11f
+                setTypeface(null, Typeface.BOLD)
+            })
+            for (pkg in row.linkedPackages) {
+                val line = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, dp(3), 0, 0)
+                }
+                line.addView(TextView(ctx).apply {
+                    text = "${pkg.postingNumber.ifBlank { "—" }} · ${pkg.orderNumber.ifBlank { "—" }} · ${opStatusLabel(pkg.operateStatus)}"
+                    setTextColor(Color.parseColor("#4e5969"))
+                    textSize = 11f
+                    typeface = Typeface.MONOSPACE
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                if (pkg.postingNumber.isNotBlank()) {
+                    line.addView(ImageView(ctx).apply {
+                        layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).apply { leftMargin = dp(4) }
+                        setImageResource(R.drawable.ic_copy)
+                        setOnClickListener { copyText(pkg.postingNumber, "货件号") }
+                    })
+                }
+                linkedBox.addView(line)
+            }
+            card.addView(linkedBox)
+        }
 
         // 物流轨迹(2026-11-16):最新一条 + 展开全部
         if (row.lastTraceDesc.isNotBlank()) {
@@ -443,6 +544,30 @@ class PrePurchaseFragment : Fragment() {
         }
     }
 
+    /** 签收后标记已使用完(2026-12):二次确认后置为 used */
+    private fun markRowUsed(row: Row) {
+        val desc = StringBuilder()
+        desc.append(platformLabel(row.platform)).append(" ")
+            .append(row.purchaseSn.ifBlank { "#${row.id}" })
+        if (row.itemSummary.isNotBlank()) desc.append("\n商品:").append(row.itemSummary)
+        desc.append("\n\n标记后该预采购状态变为「已使用」,是否继续?")
+        requireContext().showStyledConfirmDialog(
+            title = "标记预采购已使用完?",
+            message = desc.toString(),
+            confirmText = "已使用完",
+        ) {
+            viewLifecycleOwner.lifecycleScope.launch {
+                try {
+                    Api.post("/admin/api/pre-purchase/use", mapOf("ids" to listOf(row.id)))
+                    toast("已标记使用")
+                    loadList()
+                } catch (e: Exception) {
+                    toast(e.message ?: "标记失败")
+                }
+            }
+        }
+    }
+
     /** 手动签收(2026-11-28):先弹二次确认,避免误触直接签收 */
     private fun manualReceive(row: Row) {
         val desc = StringBuilder()
@@ -510,6 +635,19 @@ class PrePurchaseFragment : Fragment() {
         "xianyu" -> "咸鱼"
         "other" -> "手工"
         else -> p ?: "—"
+    }
+    private fun opStatusLabel(s: String?): String = when (s) {
+        "wait_process" -> "待处理"
+        "wait_stock" -> "待入库"
+        "wait_stick" -> "待打单"
+        "wait_dispatch" -> "待发运"
+        "dispatching" -> "交运中"
+        "delivering" -> "集运中"
+        "signed" -> "已签收"
+        "settled" -> "已成功"
+        "cancelled" -> "已取消"
+        "returned" -> "已退货"
+        else -> s?.takeIf { it.isNotBlank() } ?: "—"
     }
     private fun fmtMoney(v: Double): String = "¥" + String.format(java.util.Locale.US, "%.2f", v)
     private fun fmtTime(t: String?): String {

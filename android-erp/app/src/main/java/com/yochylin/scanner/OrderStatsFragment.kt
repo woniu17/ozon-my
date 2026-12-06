@@ -155,7 +155,7 @@ class OrderStatsFragment : Fragment() {
         tv.setTextColor(if (active) Color.WHITE else Color.parseColor("#4e5969"))
         tv.setRoundedBg(
             if (active) Color.parseColor(COLOR_PRIMARY) else Color.parseColor("#f2f3f5"),
-            16f
+            12f
         )
     }
 
@@ -420,8 +420,7 @@ class OrderStatsFragment : Fragment() {
         val ctx = requireContext()
         return LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setRoundedBg(Color.WHITE, 16f)
-            elevation = dp(2f)
+            setBackgroundResource(R.drawable.bg_card)
             setPadding(dp(14).toInt(), dp(12).toInt(), dp(14).toInt(), dp(12).toInt())
 
             // 标题行：状态圆点 + 标题

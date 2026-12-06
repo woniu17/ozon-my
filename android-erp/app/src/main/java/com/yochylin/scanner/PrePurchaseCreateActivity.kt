@@ -2,11 +2,11 @@ package com.yochylin.scanner
 
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
 import android.view.ViewGroup
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -199,7 +199,12 @@ class PrePurchaseCreateActivity : ComponentActivity() {
                     }
                 }
                 markLinked()
-                hintTv.text = if (orders.isEmpty()) "该平台/账号暂无可选订单" else "已选 0 / ${orders.size} 笔订单"
+                if (orders.isEmpty()) {
+                    hintTv.text = "该平台/账号暂无可选订单"
+                    hintTv.setTextColor(Color.parseColor("#86909c"))
+                } else {
+                    updateHint()
+                }
                 renderList()
             } catch (e: Exception) {
                 hintTv.text = e.message ?: "拉取失败"
@@ -223,6 +228,7 @@ class PrePurchaseCreateActivity : ComponentActivity() {
                     orders.add(parseOrder(res.asJsonObject, goods).also { it.selected = true })
                     markLinked()
                     hintTv.text = "搜索命中 ${orders.size} 笔"
+                    hintTv.setTextColor(Color.parseColor("#165dff"))
                     renderList()
                 } else {
                     hintTv.text = "未找到订单 $sn(单号不存在或不属于当前账号)"
@@ -250,20 +256,40 @@ class PrePurchaseCreateActivity : ComponentActivity() {
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(14), dp(12), dp(14), dp(12))
-                setBackgroundResource(R.drawable.bg_card)
+                setBackgroundResource(if (o.selected) R.drawable.bg_card_selected else R.drawable.bg_card)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = dp(12) }
             }
+            // 自定义圆形勾选,替代系统 CheckBox,与整体卡片风格一致
+            fun styleCheck(tv: TextView) {
+                tv.text = if (o.selected) "✓" else ""
+                tv.setTextColor(Color.WHITE)
+                tv.setTypeface(null, Typeface.BOLD)
+                tv.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(if (o.selected) Color.parseColor("#165dff") else Color.TRANSPARENT)
+                    if (!o.selected) setStroke(dp(1), Color.parseColor("#c9cdd4"))
+                }
+            }
             val head = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            head.addView(CheckBox(this).apply {
-                isChecked = o.selected
-                setOnCheckedChangeListener { _, checked -> o.selected = checked; updateHint() }
-            })
+            val check = TextView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply { rightMargin = dp(8) }
+                gravity = Gravity.CENTER
+                textSize = 12f
+                setOnClickListener {
+                    o.selected = !o.selected
+                    styleCheck(this)
+                    card.setBackgroundResource(if (o.selected) R.drawable.bg_card_selected else R.drawable.bg_card)
+                    updateHint()
+                }
+            }
+            styleCheck(check)
+            head.addView(check)
             head.addView(TextView(this).apply {
                 text = o.orderSn.ifBlank { "#${idx + 1}" }
                 setTextColor(Color.parseColor("#1f2329"))
@@ -347,7 +373,9 @@ class PrePurchaseCreateActivity : ComponentActivity() {
     }
 
     private fun updateHint() {
-        hintTv.text = "已选 ${orders.count { it.selected }} / ${orders.size} 笔订单"
+        val picked = orders.count { it.selected }
+        hintTv.text = "已选 $picked / ${orders.size} 笔订单"
+        hintTv.setTextColor(Color.parseColor(if (picked > 0) "#165dff" else "#86909c"))
     }
 
     private fun submit() {

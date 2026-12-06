@@ -4,7 +4,32 @@
     android:layout_height="match_parent"
     android:orientation="vertical"
     android:keepScreenOn="true"
-    android:background="#f2f3f5">
+    android:background="@color/page_bg">
+
+    <!-- 顶部标题栏:白底,与其他主页面统一 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="52dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:background="@color/card_bg"
+        android:paddingHorizontal="12dp">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="拍照建包"
+            android:textColor="@color/text_primary"
+            android:textSize="18sp"
+            android:textStyle="bold"
+            android:gravity="start" />
+    </LinearLayout>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1px"
+        android:background="@color/divider" />
 
     <!-- 顶部控制区:统计 + 操作按钮 -->
     <LinearLayout
@@ -12,7 +37,7 @@
         android:layout_height="wrap_content"
         android:orientation="vertical"
         android:background="#ffffff"
-        android:padding="10dp">
+        android:padding="12dp">
 
         <TextView
             android:id="@+id/shipPhotoStatsText"
@@ -34,10 +59,10 @@
                 android:layout_width="0dp"
                 android:layout_height="36dp"
                 android:layout_weight="1"
-                android:background="#f2f3f5"
+                android:background="@drawable/bg_btn_ghost"
                 android:gravity="center"
                 android:text="⌨ 手动输入"
-                android:textColor="@color/text_primary"
+                android:textColor="#4e5969"
                 android:textSize="13sp" />
 
             <TextView
@@ -46,10 +71,10 @@
                 android:layout_height="36dp"
                 android:layout_weight="1"
                 android:layout_marginStart="8dp"
-                android:background="#f2f3f5"
+                android:background="@drawable/bg_btn_ghost"
                 android:gravity="center"
                 android:text="🔦 开灯"
-                android:textColor="@color/text_primary"
+                android:textColor="#4e5969"
                 android:textSize="13sp" />
 
             <TextView
@@ -58,10 +83,10 @@
                 android:layout_height="36dp"
                 android:layout_weight="1"
                 android:layout_marginStart="8dp"
-                android:background="#f2f3f5"
+                android:background="@drawable/bg_btn_ghost"
                 android:gravity="center"
                 android:text="⏸ 暂停"
-                android:textColor="@color/text_primary"
+                android:textColor="#4e5969"
                 android:textSize="13sp" />
 
             <TextView
@@ -70,10 +95,10 @@
                 android:layout_height="36dp"
                 android:layout_weight="1"
                 android:layout_marginStart="8dp"
-                android:background="#f2f3f5"
+                android:background="@drawable/bg_btn_ghost"
                 android:gravity="center"
                 android:text="🗑 清空"
-                android:textColor="@color/text_primary"
+                android:textColor="#4e5969"
                 android:textSize="13sp" />
         </LinearLayout>
     </LinearLayout>

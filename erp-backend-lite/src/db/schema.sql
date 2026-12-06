@@ -1439,9 +1439,10 @@ CREATE TABLE IF NOT EXISTS op_pre_purchase (
   last_trace_desc      TEXT,              -- 最近轨迹描述
   pay_at               TEXT,
   note                 TEXT,
-  receive_status       TEXT NOT NULL DEFAULT 'pending', -- pending=待收货 / received=已签收
+  receive_status       TEXT NOT NULL DEFAULT 'pending', -- pending=待收货 / received=已签收 / used=已使用
   received_at          TEXT,              -- 签收时间(UTC ISO)
   received_by          TEXT,              -- 签收方式 scan/manual
+  used_at              TEXT,              -- 标记已使用时间(UTC ISO,2026-12)
   created_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
   updated_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
