@@ -234,6 +234,30 @@ export function collectHistoryCandidates({ sku = null, platform = null } = {}) {
       }
     }
   }
+  // 合并旧数据(无 skuId)与同商品同规格的新数据(有 skuId),避免同货源重复候选/采购次数偏低
+  const mergePairs = [];
+  for (const c of map.values()) {
+    if (!c.sourceSkuId) continue;
+    const legacyKey = sourceIdentityKey({
+      sku: c.ozonSku, platform: c.platform, gid: c.sourceItemId, sid: '', spec: c.sourceSpec,
+    });
+    const legacy = map.get(legacyKey);
+    if (legacy && legacy !== c && !legacy.sourceSkuId) mergePairs.push({ c, legacy, legacyKey });
+  }
+  for (const { c, legacy, legacyKey } of mergePairs) {
+    for (const poId of legacy._poIds) c._poIds.add(poId);
+    c.purchaseCount = c._poIds.size;
+    if (String(legacy.lastPurchaseAt || '') > String(c.lastPurchaseAt || '')) {
+      c.lastPrice = legacy.lastPrice;
+      c.lastPurchaseAt = legacy.lastPurchaseAt;
+      c.lastPurchaseSn = legacy.lastPurchaseSn;
+      c.title = legacy.title || c.title;
+      c.sourceImage = legacy.sourceImage || c.sourceImage;
+      c.sellerName = legacy.sellerName || c.sellerName;
+      c.buyerAccount = legacy.buyerAccount || c.buyerAccount;
+    }
+    map.delete(legacyKey);
+  }
   for (const c of map.values()) {
     delete c._poIds;
     c.sourceImage = imageCacheUrlFor(c.sourceImage) || '';
@@ -504,14 +528,14 @@ export function upsertSource(p = {}) {
   let existing = sourceSkuId
     ? db
         .prepare(
-          `SELECT id, is_primary FROM op_supplier_product
+          `SELECT id, is_primary, last_purchase_at, purchase_count FROM op_supplier_product
            WHERE store_id = ? AND COALESCE(ozon_sku, 0) = ? AND platform = ?
              AND COALESCE(source_item_id, '') = ? AND COALESCE(source_sku_id, '') = ?`
         )
         .get(storeId, ozonSku, platform, sourceItemId, sourceSkuId)
     : db
         .prepare(
-          `SELECT id, is_primary FROM op_supplier_product
+          `SELECT id, is_primary, last_purchase_at, purchase_count FROM op_supplier_product
            WHERE store_id = ? AND COALESCE(ozon_sku, 0) = ? AND platform = ?
              AND COALESCE(source_item_id, '') = ?
              AND COALESCE(source_sku_id, '') = '' AND COALESCE(source_spec, '') = ?`
@@ -522,7 +546,7 @@ export function upsertSource(p = {}) {
   if (!existing && sourceSkuId) {
     existing = db
       .prepare(
-        `SELECT id, is_primary FROM op_supplier_product
+        `SELECT id, is_primary, last_purchase_at, purchase_count FROM op_supplier_product
          WHERE store_id = ? AND COALESCE(ozon_sku, 0) = ? AND platform = ?
            AND COALESCE(source_item_id, '') = ?
            AND COALESCE(source_sku_id, '') = '' AND COALESCE(source_spec, '') = ?`
@@ -534,7 +558,7 @@ export function upsertSource(p = {}) {
   if (!existing && !sourceSkuId && sourceSpec) {
     existing = db
       .prepare(
-        `SELECT id, is_primary FROM op_supplier_product
+        `SELECT id, is_primary, last_purchase_at, purchase_count FROM op_supplier_product
          WHERE store_id = ? AND COALESCE(ozon_sku, 0) = ? AND platform = ?
            AND COALESCE(source_item_id, '') = ? AND COALESCE(source_spec, '') = ?
          ORDER BY is_primary DESC, id DESC LIMIT 1`
@@ -557,10 +581,18 @@ export function upsertSource(p = {}) {
   set('source_image', isBlank(p.sourceImage) ? undefined : String(p.sourceImage));
   set('seller_name', isBlank(p.sellerName) ? undefined : String(p.sellerName));
   set('buyer_account', isBlank(p.buyerAccount) ? undefined : String(p.buyerAccount));
-  if (p.lastPrice != null && Number.isFinite(Number(p.lastPrice))) set('last_price', round2(p.lastPrice));
-  set('last_purchase_at', isBlank(p.lastPurchaseAt) ? undefined : String(p.lastPurchaseAt));
-  set('last_purchase_sn', isBlank(p.lastPurchaseSn) ? undefined : String(p.lastPurchaseSn));
-  if (p.purchaseCount != null && Number.isFinite(Number(p.purchaseCount))) set('purchase_count', Number(p.purchaseCount));
+  // 统计防回退:回填/重复积累可能乱序处理历史采购,旧数据不得覆盖较新的最近采购信息
+  const existingLastAt = String(existing?.last_purchase_at || '');
+  const incomingLastAt = isBlank(p.lastPurchaseAt) ? '' : String(p.lastPurchaseAt);
+  const canUpdateLatest = !existingLastAt || (incomingLastAt && incomingLastAt >= existingLastAt);
+  if (canUpdateLatest) {
+    if (p.lastPrice != null && Number.isFinite(Number(p.lastPrice))) set('last_price', round2(p.lastPrice));
+    set('last_purchase_at', incomingLastAt || undefined);
+    set('last_purchase_sn', isBlank(p.lastPurchaseSn) ? undefined : String(p.lastPurchaseSn));
+  }
+  if (p.purchaseCount != null && Number.isFinite(Number(p.purchaseCount))) {
+    set('purchase_count', Math.max(Number(existing?.purchase_count) || 0, Number(p.purchaseCount)));
+  }
   if (p.quantityRatio != null && Number.isFinite(Number(p.quantityRatio)) && Number(p.quantityRatio) > 0) {
     set('quantity_ratio', Number(p.quantityRatio));
   }
@@ -742,7 +774,7 @@ export function backfillFromHistory() {
        WHERE po.platform IN (${plats.map(() => '?').join(',')})
          AND po.items_json IS NOT NULL AND po.items_json LIKE '%goodsId%'
        GROUP BY po.id
-       ORDER BY latest DESC, po.id DESC`
+       ORDER BY latest ASC, po.id ASC`
     )
     .all(...plats);
   const all = collectHistoryCandidates();

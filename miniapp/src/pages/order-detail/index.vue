@@ -217,6 +217,44 @@
       </view>
     </view>
 
+    <!-- 历史货源(2026-12):该 SKU 维护过的货源商品,含最近采购价/次数与货源链接 -->
+    <view v-if="suppliers.length" class="card source-card">
+      <view class="section-title">历史货源 · 采购参考({{ suppliers.length }})</view>
+      <view v-for="s in suppliers" :key="s.id" class="po">
+        <view class="po-head">
+          <text class="po-platform">{{ platformLabel(s.platform) }}</text>
+          <text v-if="s.isPrimary" class="primary-tag">主货源</text>
+          <text v-if="s.purchaseCount > 0" class="src-count">已采购 {{ s.purchaseCount }} 次</text>
+          <text class="po-status">{{ s.lastPrice != null ? fmtMoney(s.lastPrice) : '—' }}</text>
+        </view>
+        <view class="po-goods">
+          <image
+            v-if="s.sourceImage"
+            class="po-img"
+            :src="s.sourceImage"
+            mode="aspectFill"
+            lazy-load
+            @click="previewImg(s.sourceImage)"
+          />
+          <view v-else class="po-img"></view>
+          <view class="po-goods-main">
+            <view class="po-goods-title">{{ s.title || '货源商品' }}</view>
+            <view class="po-goods-sub">
+              <text v-if="s.sourceSpec">{{ s.sourceSpec }} · </text>
+              <text>商品 {{ s.sourceItemId || '—' }}</text>
+              <text v-if="s.lastPurchaseAt"> · 最近 {{ fmtTime(s.lastPurchaseAt) }}</text>
+            </view>
+            <view v-if="s.sellerName" class="po-goods-sub">{{ s.sellerName }}</view>
+          </view>
+        </view>
+        <view v-if="s.sourceUrl" class="src-link-row">
+          <text class="src-link-text">{{ s.sourceUrl }}</text>
+          <text class="src-btn" @click.stop="openSourceUrl(s.sourceUrl)">打开货源</text>
+          <text class="src-btn ghost" @click.stop="copyText(s.sourceUrl, '货源链接')">复制链接</text>
+        </view>
+      </view>
+    </view>
+
     <!-- 最近采购参考(2026-11-13,对齐安卓端):仅未录入采购时展示同商品历史采购 -->
     <view v-if="purchaseHistory.length && !links.length" class="card history-card">
       <view class="section-title">最近采购参考 · 同商品历史采购(最多 {{ purchaseHistory.length }} 条)</view>
@@ -320,6 +358,7 @@ const pkg = ref(null);
 const items = ref([]);
 const links = ref([]);
 const traces = ref([]);
+const suppliers = ref([]); // 历史货源(2026-12,详情接口 supplierProducts)
 const purchaseHistory = ref([]); // 最近采购参考(2026-11-13,对齐安卓端)
 const traceOpen = ref(false);
 const infoOpen = ref(false);
@@ -425,6 +464,7 @@ const PLATFORM_LABELS = {
   pdd: '拼多多',
   yangkeduo: '拼多多',
   taobao: '淘宝',
+  xianyu: '咸鱼',
   other: '手工(其他)',
 };
 function platformLabel(p) {
@@ -534,6 +574,21 @@ function copyText(val, label) {
   });
 }
 
+// 打开货源商品页(H5 新标签打开;小程序无外链能力,复制链接提示浏览器打开)
+function openSourceUrl(url) {
+  const u = String(url || '').trim();
+  if (!u) return;
+  // #ifdef H5
+  window.open(u, '_blank');
+  // #endif
+  // #ifdef MP-WEIXIN
+  uni.setClipboardData({
+    data: u,
+    success: () => uni.showToast({ title: '货源链接已复制,请在浏览器打开', icon: 'none' }),
+  });
+  // #endif
+}
+
 // 打开采购平台订单详情页(H5 新标签打开;小程序无外链能力,复制链接提示浏览器打开)
 function openOrderPage(platform, purchaseSn) {
   const url = orderDetailUrl(platform, purchaseSn);
@@ -638,6 +693,7 @@ async function loadDetail() {
     items.value = d?.items || [];
     links.value = d?.purchaseLinks || [];
     traces.value = d?.traces || [];
+    suppliers.value = d?.supplierProducts || [];
     if (!pkg.value) loadError.value = '包裹不存在';
   } catch (e) {
     loadError.value = e.message || '加载失败';
@@ -870,6 +926,64 @@ onShow(() => {
 .history-card {
   background: #fffbe6;
   border: 1rpx solid #ffe58f;
+}
+
+/* 历史货源(2026-12,浅蓝参考卡) */
+.source-card {
+  background: #f7fbff;
+  border: 1rpx solid #d6e7ff;
+}
+
+.primary-tag {
+  font-size: 20rpx;
+  color: #0b7a2d;
+  background: #e8ffea;
+  padding: 2rpx 10rpx;
+  border-radius: 8rpx;
+  margin-right: 12rpx;
+}
+
+.src-count {
+  font-size: 20rpx;
+  color: #d97706;
+  background: #fff7e6;
+  padding: 2rpx 10rpx;
+  border-radius: 8rpx;
+}
+
+.src-link-row {
+  display: flex;
+  align-items: center;
+  margin-top: 12rpx;
+  background: #ffffff;
+  border: 1rpx solid #d6e7ff;
+  border-radius: 10rpx;
+  padding: 10rpx 14rpx;
+}
+
+.src-link-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 20rpx;
+  color: #86909c;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.src-btn {
+  flex-shrink: 0;
+  margin-left: 12rpx;
+  padding: 6rpx 18rpx;
+  font-size: 22rpx;
+  color: #ffffff;
+  background: #165dff;
+  border-radius: 8rpx;
+}
+
+.src-btn.ghost {
+  color: #165dff;
+  background: #eef4ff;
 }
 
 .head-line {
