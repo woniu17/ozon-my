@@ -1408,7 +1408,14 @@ function onPrinterChange() {
             </template>
             <template v-else-if="canReprintCard(pkg)">
               <span class="tag tag-ok">{{ OPERATE_LABELS[pkg.operateStatus]?.label || pkg.operateStatus }} {{ fmtTime(pkg.dispatchedAt || pkg.waybillPrintedAt || pkg.shippedAt) }}</span>
-              <span class="ref-weight" :title="WEIGHT_SOURCE_LABELS[pkg.weightSource] || ''">称重 {{ pkg.weightG != null ? Math.floor(pkg.weightG) + 'g' : '—' }}</span>
+              <!-- 称重后仍展示 Ozon 重量 / 本系统重量,便于核对 -->
+              <span class="ref-weight" title="Ozon后台同步重量(按数量加权求和)">Ozon后台 {{ pkg.ozonWeightG != null ? Math.floor(pkg.ozonWeightG) + 'g' : '—' }}</span>
+              <span class="ref-weight" title="本系统维护重量">本系统 {{ pkg.systemWeightG != null ? Math.floor(pkg.systemWeightG) + 'g' : '—' }}</span>
+              <!-- 称重重量醒目标识 -->
+              <span class="weighed-weight" :title="WEIGHT_SOURCE_LABELS[pkg.weightSource] || ''">
+                称重 {{ pkg.weightG != null ? Math.floor(pkg.weightG) + 'g' : '—' }}
+                <small v-if="pkg.weightSource">{{ WEIGHT_SOURCE_LABELS[pkg.weightSource] || '' }}</small>
+              </span>
               <!-- 更正重量:打单后人工修正(内联输入,Enter 保存 / Esc 取消) -->
               <template v-if="correct.pkgId === pkg.id">
                 <input
@@ -1449,8 +1456,14 @@ function onPrinterChange() {
             </template>
             <template v-else>
               <span class="tag tag-mute">{{ blockReason(pkg) }} · 不可操作</span>
-              <!-- 称重展示 + 更正重量(2026-09-22:任意状态均可人工修正重量,利润随之重算) -->
-              <span class="ref-weight" :title="WEIGHT_SOURCE_LABELS[pkg.weightSource] || ''">称重 {{ pkg.weightG != null ? Math.floor(pkg.weightG) + 'g' : '—' }}</span>
+              <!-- 称重后仍展示 Ozon 重量 / 本系统重量 -->
+              <span class="ref-weight" title="Ozon后台同步重量(按数量加权求和)">Ozon后台 {{ pkg.ozonWeightG != null ? Math.floor(pkg.ozonWeightG) + 'g' : '—' }}</span>
+              <span class="ref-weight" title="本系统维护重量">本系统 {{ pkg.systemWeightG != null ? Math.floor(pkg.systemWeightG) + 'g' : '—' }}</span>
+              <!-- 称重重量醒目标识 + 更正重量(2026-09-22:任意状态均可人工修正重量,利润随之重算) -->
+              <span class="weighed-weight" :title="WEIGHT_SOURCE_LABELS[pkg.weightSource] || ''">
+                称重 {{ pkg.weightG != null ? Math.floor(pkg.weightG) + 'g' : '—' }}
+                <small v-if="pkg.weightSource">{{ WEIGHT_SOURCE_LABELS[pkg.weightSource] || '' }}</small>
+              </span>
               <template v-if="correct.pkgId === pkg.id">
                 <input
                   :ref="(el) => (correctEls[pkg.id] = el)"
@@ -2298,6 +2311,27 @@ function onPrinterChange() {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
   cursor: help;
+}
+/* 称重后重量:醒目徽标(蓝底加粗大字,来源小字) */
+.weighed-weight {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--primary);
+  background: #eef4ff;
+  border: 1px solid #b8d3ff;
+  border-radius: 8px;
+  padding: 4px 10px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  cursor: help;
+}
+.weighed-weight small {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
 }
 .weight-label {
   font-size: 13px;
