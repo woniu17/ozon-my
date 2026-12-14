@@ -81,12 +81,22 @@ CREATE INDEX IF NOT EXISTS idx_op_acc_posting ON op_accrual(posting_number);
 | type_id | name | 中文 |
 | --- | --- | --- |
 | 66 | RfbsGlobalAgentFee | 代理佣金 |
-| 67 | RfbsGlobalDelivery | 国际配送 |
+| 67 | RfbsGlobalDelivery | 国际配送（非 OGL） |
 | 69 | SaleCommission | 销售佣金 |
 | 74 | StarsMembership | 星星商品 |
 | 59 | ReturnFlowLogistic | 逆向物流 |
 | 93 | DefectFineErrors | 错误罚款 |
 | 6 | Cancellation | 取消处理 |
+| 100 | OzonGlobalLogisticsDelivery | OGL 国际配送 |
+| 122 | RfbsGlobalIntermediaryService | 中介服务 |
+| 123 | RfbsGlobalPlatformConnectionService | 平台连接服务（电子服务费） |
+
+### 2.5 OGL 结算判定（2026-12-14）
+
+- 非 OGL（aggregator）：国际配送为 type 67。
+- OGL（`tpl_integration_type='ozon_outsourced'`）：国际配送为 **type 100**，结算还需 **type 69 销售佣金金额为负**（佣金已入账）。
+- type 69 金额为 0 时表示佣金尚未入账，此时按真实口径结算会少扣佣金、利润暂时虚高，因此保持 `signed` / 「已采购未结算」。
+- 真实口径「国际配送」金额 = |67| + |100|；待拉应计完整性也按此规则分流。
 
 ***
 
