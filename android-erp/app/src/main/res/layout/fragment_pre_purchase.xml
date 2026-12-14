@@ -106,6 +106,19 @@
                 android:background="@drawable/bg_btn_primary" />
 
             <TextView
+                android:id="@+id/preScanQueryBtn"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_weight="1"
+                android:layout_marginStart="10dp"
+                android:gravity="center"
+                android:text="扫描查询"
+                android:textColor="@color/primary"
+                android:textSize="14sp"
+                android:textStyle="bold"
+                android:background="@drawable/bg_btn_soft_primary" />
+
+            <TextView
                 android:id="@+id/preScanReceiveBtn"
                 android:layout_width="0dp"
                 android:layout_height="40dp"
@@ -131,6 +144,22 @@
         android:text="共 0 笔 · 待收货 0 · 已签收 0"
         android:textColor="#86909c"
         android:textSize="12sp" />
+
+    <!-- 扫描查询结果条(2026-12):显示当前查询单号,点击清除 -->
+    <TextView
+        android:id="@+id/preScanQueryBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="12dp"
+        android:layout_marginTop="6dp"
+        android:background="@drawable/bg_btn_soft_primary"
+        android:clickable="true"
+        android:focusable="true"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="8dp"
+        android:textColor="@color/primary"
+        android:textSize="12sp"
+        android:visibility="gone" />
 
     <ScrollView
         android:id="@+id/preListScroll"

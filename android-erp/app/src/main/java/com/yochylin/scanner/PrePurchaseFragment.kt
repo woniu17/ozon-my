@@ -40,10 +40,13 @@ class PrePurchaseFragment : Fragment() {
     private lateinit var tabReceived: TextView
     private lateinit var tabUsed: TextView
     private lateinit var summaryTv: TextView
+    private lateinit var scanQueryBar: TextView
     private lateinit var listScroll: ScrollView
     private lateinit var listContainer: LinearLayout
 
     private var currentTab = "all"
+    private var scanMode = "receive" // receive=扫描签收 / query=扫描快递单号查询
+    private var searchKeyword = ""
     private val rows = mutableListOf<Row>()
 
     private data class TraceNode(val acceptTime: String, val remark: String)
@@ -76,7 +79,9 @@ class PrePurchaseFragment : Fragment() {
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             val code = result.data?.getStringExtra("code") ?: ""
-            if (code.isNotBlank()) searchAndReceive(code)
+            if (code.isNotBlank()) {
+                if (scanMode == "query") applyScanQuery(code) else searchAndReceive(code)
+            }
         }
     }
 
@@ -97,6 +102,7 @@ class PrePurchaseFragment : Fragment() {
         tabReceived = view.findViewById(R.id.preTabReceived)
         tabUsed = view.findViewById(R.id.preTabUsed)
         summaryTv = view.findViewById(R.id.preSummary)
+        scanQueryBar = view.findViewById(R.id.preScanQueryBar)
         listScroll = view.findViewById(R.id.preListScroll)
         listContainer = view.findViewById(R.id.preList)
 
@@ -105,16 +111,35 @@ class PrePurchaseFragment : Fragment() {
         tabReceived.setOnClickListener { switchTab("received") }
         tabUsed.setOnClickListener { switchTab("used") }
         view.findViewById<TextView>(R.id.preCreateBtn).setOnClickListener { openCreate() }
+        view.findViewById<TextView>(R.id.preScanQueryBtn).setOnClickListener { startScanQuery() }
         view.findViewById<TextView>(R.id.preScanReceiveBtn).setOnClickListener { startScanReceive() }
+        scanQueryBar.setOnClickListener { clearScanQuery() }
 
         updateTabStyle()
         loadList()
     }
 
     private fun switchTab(tab: String) {
-        if (currentTab == tab) return
+        if (currentTab == tab && searchKeyword.isBlank()) return
         currentTab = tab
+        searchKeyword = ""
+        scanQueryBar.visibility = View.GONE
         updateTabStyle()
+        loadList()
+    }
+
+    /** 扫描快递单号查询(2026-12):查询所有状态,结果在当前列表展示 */
+    private fun applyScanQuery(code: String) {
+        searchKeyword = code.trim()
+        currentTab = "all"
+        updateTabStyle()
+        loadList()
+    }
+
+    private fun clearScanQuery() {
+        if (searchKeyword.isBlank()) return
+        searchKeyword = ""
+        scanQueryBar.visibility = View.GONE
         loadList()
     }
 
@@ -137,10 +162,13 @@ class PrePurchaseFragment : Fragment() {
     private fun loadList() {
         viewLifecycleOwner.lifecycleScope.launch {
             try {
-                val data = Api.get(
-                    "/admin/api/pre-purchase/list",
-                    mapOf("tab" to currentTab, "page" to 1, "pageSize" to 100)
-                ).asJsonObject
+                val params = mutableMapOf<String, Any?>(
+                    "tab" to currentTab,
+                    "page" to 1,
+                    "pageSize" to 100,
+                )
+                if (searchKeyword.isNotBlank()) params["keyword"] = searchKeyword
+                val data = Api.get("/admin/api/pre-purchase/list", params).asJsonObject
                 val obj = data.getAsJsonObject("data") ?: data
                 val items = obj.getAsJsonArray("items")
                 rows.clear()
@@ -209,8 +237,18 @@ class PrePurchaseFragment : Fragment() {
                 val pending = counts?.optInt("pending") ?: rows.count { it.receiveStatus == "pending" }
                 val received = counts?.optInt("received") ?: rows.count { it.receiveStatus == "received" }
                 val used = counts?.optInt("used") ?: rows.count { it.receiveStatus == "used" }
-                summaryTv.text = "共 $all 笔 · 待收货 $pending · 已签收 $received · 已使用 $used"
+                if (searchKeyword.isNotBlank()) {
+                    summaryTv.text = "扫描查询:$searchKeyword · 命中 ${rows.size} 笔"
+                    scanQueryBar.text = "扫描查询:$searchKeyword(点击清除查询)"
+                    scanQueryBar.visibility = View.VISIBLE
+                } else {
+                    summaryTv.text = "共 $all 笔 · 待收货 $pending · 已签收 $received · 已使用 $used"
+                    scanQueryBar.visibility = View.GONE
+                }
                 renderList()
+                if (searchKeyword.isNotBlank()) {
+                    listScroll.post { listScroll.fullScroll(View.FOCUS_UP) }
+                }
             } catch (e: Exception) {
                 rows.clear()
                 renderList()
@@ -224,10 +262,11 @@ class PrePurchaseFragment : Fragment() {
         listContainer.removeAllViews()
         if (rows.isEmpty()) {
             listContainer.addView(TextView(requireContext()).apply {
-                text = when (currentTab) {
-                    "pending" -> "暂无待收货预采购"
-                    "received" -> "暂无已签收预采购"
-                    "used" -> "暂无已使用预采购"
+                text = when {
+                    searchKeyword.isNotBlank() -> "未找到快递单号 $searchKeyword 的预采购"
+                    currentTab == "pending" -> "暂无待收货预采购"
+                    currentTab == "received" -> "暂无已签收预采购"
+                    currentTab == "used" -> "暂无已使用预采购"
                     else -> "暂无预采购订单"
                 }
                 setTextColor(Color.parseColor("#a6abb3"))
@@ -488,6 +527,13 @@ class PrePurchaseFragment : Fragment() {
     }
 
     private fun startScanReceive() {
+        scanMode = "receive"
+        scanLauncher.launch(Intent(requireContext(), ScanActivity::class.java))
+    }
+
+    /** 扫描快递单号查询(只查询,不签收) */
+    private fun startScanQuery() {
+        scanMode = "query"
         scanLauncher.launch(Intent(requireContext(), ScanActivity::class.java))
     }
 
