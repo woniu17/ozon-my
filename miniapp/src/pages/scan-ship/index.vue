@@ -273,7 +273,7 @@
 import { ref, reactive, nextTick } from 'vue';
 import { onLoad, onPullDownRefresh, onUnload } from '@dcloudio/uni-app';
 import {
-  getOrderList, shipPackage, scanShipSubmit, correctShipWeight, getScanShipRecords, fetchPackageLabel, markPrinted,
+  getOrderList, getOrderDetail, shipPackage, scanShipSubmit, correctShipWeight, getScanShipRecords, fetchPackageLabel, markPrinted,
 } from '../../api/order.js';
 import { fmtMoney, fmtTime, fmtRate } from '../../utils/fmt.js';
 import AppTabbar from '../../components/app-tabbar/app-tabbar.vue';
@@ -978,9 +978,10 @@ function profitCalc(pkg) {
     return { estimated: true, main: `利润 = −采购 ${n2(purchase)} = ${fmtMoney(p.profit)}(已退货,货款被全额扣回)`, rates: null };
   }
   if (p.delivery != null) {
+    const feeText = p.serviceFee != null && p.serviceFee > 0 ? ` − 电子服务费 ${n2(p.serviceFee)}` : '';
     return {
       estimated: true,
-      main: `利润(估) = 订单 ${n2(orderAmount)} − 佣金 ${n2(p.commission)}(订单×16%) − 国际配送 ${n2(p.delivery)}(3.37+0.0281×${Math.floor(p.weightG ?? 0)}g) − 采购 ${n2(purchase)} = ${fmtMoney(p.profit)}`,
+      main: `利润(估) = 订单 ${n2(orderAmount)} − 佣金 ${n2(p.commission)}(订单×16%) − 国际配送 ${n2(p.delivery)}${p.deliveryGroup ? `(${p.deliveryGroup})` : ''}${feeText} − 采购 ${n2(purchase)} = ${fmtMoney(p.profit)}`,
       rates: `${saleRate} · ${costRate}`,
     };
   }
@@ -991,28 +992,21 @@ function profitCalc(pkg) {
   };
 }
 
-// 打单/更正重量后,按新重量本地重算利润(预估口径,公式与后端 computeProfit 一致)
-// 真实应计口径(estimated=false)/已取消/已退货的利润不随重量变化,不重算
-const EST_COMMISSION_RATE = 0.16;   // 预估佣金率(对齐后端 DEFAULT_COMMISSION_RATE)
-const DELIVERY_BASE_CNY = 3.37;     // 国际配送费公式(对齐后端)
-const DELIVERY_PER_G_CNY = 0.0281;
-function recomputeProfitByWeight(pkg, g) {
-  const p = pkg.profit;
-  if (!p || p.estimated === false || p.cancelled || p.returned) return;
-  const orderAmount = Number(pkg.orderAmount) || 0;
-  const purchase = Number(pkg.totalPurchaseAmount) || 0;
-  const round2 = (n) => Math.round(n * 100) / 100;
-  const commission = round2(orderAmount * EST_COMMISSION_RATE);
-  const delivery = round2(DELIVERY_BASE_CNY + DELIVERY_PER_G_CNY * g);
-  const escrow = round2(orderAmount - commission - delivery);
-  const profit = round2(escrow - purchase);
-  p.commission = commission;
-  p.delivery = delivery;
-  p.escrow = escrow;
-  p.profit = profit;
-  p.weightG = g;
-  p.profitRateSale = orderAmount > 0 ? Math.round((profit / orderAmount) * 10000) / 100 : null;
-  p.profitRateCost = purchase > 0 ? Math.round((profit / purchase) * 10000) / 100 : null;
+// 打单/更正重量后,从服务端重新拉取该包裹利润(2026-12-14:不再本地重算,避免漏服务费)
+async function refreshPkgProfit(pkg) {
+  try {
+    const detail = await getOrderDetail(pkg.id);
+    const fresh = detail?.package || null;
+    if (fresh?.profit) {
+      pkg.profit = fresh.profit;
+      pkg.weightG = fresh.weightG;
+      pkg.weightSource = fresh.weightSource;
+      pkg.orderAmount = fresh.orderAmount ?? pkg.orderAmount;
+      pkg.totalPurchaseAmount = fresh.totalPurchaseAmount ?? pkg.totalPurchaseAmount;
+    }
+  } catch (e) {
+    console.warn('[scan-ship] refresh detail failed', e);
+  }
 }
 
 // ── OGL 运费/拆包提示(2026-11,对齐订单处理页):所有 OGL 订单展示整件运费,可拆订单对比拆包省/贵 ──
@@ -1223,8 +1217,8 @@ async function onSubmitShip(pkg) {
     await markPrinted(pkg.id);
     pkg.operateStatus = 'wait_dispatch';
     pkg.weightG = g;
-    // 打单后按称重重量重算利润(预估口径,国际配送费随重量变化)
-    recomputeProfitByWeight(pkg, g);
+    // 打单后从服务端刷新利润(含电子服务费)
+    await refreshPkgProfit(pkg);
     uni.showToast({ title: '已打单 ' + pkg.postingNumber + ',进入待发运', icon: 'none' });
     openLabel(pkg).catch(() => {});
     loadRecords();
@@ -1261,8 +1255,8 @@ async function onCorrectWeight(pkg) {
   try {
     await correctShipWeight(pkg.id, g);
     pkg.weightG = g;
-    // 更正重量后本地重算利润(预估口径,国际配送费随重量变化)
-    recomputeProfitByWeight(pkg, g);
+    // 更正重量后从服务端刷新利润(含电子服务费)
+    await refreshPkgProfit(pkg);
     correctWeights[pkg.id] = '';
     uni.showToast({ title: '重量已更正', icon: 'none' });
   } catch (e) {

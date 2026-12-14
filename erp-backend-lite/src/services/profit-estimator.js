@@ -113,9 +113,11 @@ export function estimateProfit({ amountCny, purchaseCny, weightG, deliveryMethod
 
 /**
  * 目标成本利润率反推建议价(CNY)
- * profit = price×(1−佣金率) − 配送 − 采购 = r × 采购
- * → price = (采购×(1+r) + 配送) / (1−佣金率)
- * OGL 时配送费取决于申报价值(=建议价本身),按价值档迭代求解(带宽,1-2 次收敛,上限 6 次)。
+ * profit = price×(1−佣金率) − 配送 − 电子服务费 − 采购 = r × 采购
+ * → price = (采购×(1+r) + 配送 + 电子服务费) / (1−佣金率)
+ * OGL 时配送费与电子服务费都取决于申报价值(=建议价本身),按价值档迭代求解
+ * (带宽,1-2 次收敛,上限 6 次)。电子服务费为 2%、15~200 卢布封顶,线性且单调,迭代稳定。
+ * 汇率缺失时电子服务费不扣(与 estimateProfit 一致),结果为旧口径。
  * @param {object} p
  * @param {number} p.purchaseCny 单件采购价(CNY,必填)
  * @param {number} p.weightG 重量(g,必填;无重量无法估算配送)
@@ -123,9 +125,18 @@ export function estimateProfit({ amountCny, purchaseCny, weightG, deliveryMethod
  * @param {number} [p.commissionRate]
  * @param {string} [p.deliveryMethodName]
  * @param {string} [p.tplIntegrationType] 价格管理默认传 'ozon_outsourced' 强制 OGL
+ * @param {number|null} [p.rubCnyRate] RUB→CNY 汇率(1 RUB = rate CNY)
  * @returns {number|null} 建议价(CNY,保留2位);参数缺失返回 null
  */
-export function suggestPrice({ purchaseCny, weightG, targetRate, commissionRate = DEFAULT_COMMISSION_RATE, deliveryMethodName, tplIntegrationType }) {
+export function suggestPrice({
+  purchaseCny,
+  weightG,
+  targetRate,
+  commissionRate = DEFAULT_COMMISSION_RATE,
+  deliveryMethodName,
+  tplIntegrationType,
+  rubCnyRate = null,
+}) {
   const purchase = Number(purchaseCny);
   const w = Number(weightG);
   const r = Number(targetRate);
@@ -133,14 +144,18 @@ export function suggestPrice({ purchaseCny, weightG, targetRate, commissionRate 
   if (!Number.isFinite(w) || w <= 0) return null;
   if (!Number.isFinite(r)) return null;
   const denom = 1 - commissionRate;
+  const ogl = isOglDelivery(deliveryMethodName, tplIntegrationType);
+  const serviceFeeFor = (price) =>
+    ogl ? estimateOglElectronicFeeCny({ valueCny: price, rubCnyRate }) : null;
 
-  if (isOglDelivery(deliveryMethodName, tplIntegrationType)) {
-    // 初值用 ABT 公式,再按建议价落档迭代
+  if (ogl) {
+    // 初值用 ABT 公式,再按建议价落档迭代(配送+电子服务费)
     let price = (purchase * (1 + r) + (DELIVERY_BASE_CNY + DELIVERY_PER_G_CNY * w)) / denom;
     for (let i = 0; i < 6; i++) {
       const { deliveryCny } = estimateOglFreight({ valueCny: price, weightG: w });
-      if (deliveryCny == null) break;
-      const next = (purchase * (1 + r) + deliveryCny) / denom;
+      // 越界(高价值/超重)回退 ABT,但仍需计入电子服务费
+      const delivery = deliveryCny != null ? deliveryCny : DELIVERY_BASE_CNY + DELIVERY_PER_G_CNY * w;
+      const next = (purchase * (1 + r) + delivery + (serviceFeeFor(price) || 0)) / denom;
       if (Math.abs(next - price) < 0.005) {
         price = next;
         break;

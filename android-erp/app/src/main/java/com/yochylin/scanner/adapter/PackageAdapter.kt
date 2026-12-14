@@ -294,7 +294,9 @@ class PackageAdapter(private val callbacks: Callbacks) :
                 } else if (profit.estimated == false) {
                     append("打款 ${fmtMoney(profit.escrow)} − 采购 ${fmtMoney(pkg.totalPurchaseAmount)}")
                 } else {
-                    append("订单 ${fmtMoney(orderAmount)} − 佣金 ${fmtMoney(profit.commission)} − 配送 ${fmtMoney(profit.delivery)} − 采购 ${fmtMoney(pkg.totalPurchaseAmount)}")
+                    append("订单 ${fmtMoney(orderAmount)} − 佣金 ${fmtMoney(profit.commission)} − 配送 ${fmtMoney(profit.delivery)}")
+                    if (profit.serviceFee != null && profit.serviceFee > 0) append(" − 电子服务费 ${fmtMoney(profit.serviceFee)}")
+                    append(" − 采购 ${fmtMoney(pkg.totalPurchaseAmount)}")
                 }
             }
         }

@@ -367,7 +367,7 @@ function deliveryTitle(row) {
   const est = row.profit?.delivery;
   const parts = [];
   if (real != null) parts.push(`实扣 ${fmtRub(row.accrual.deliveryRub)} × 汇率 ${row.accrual.rate} = ¥${real}`);
-  if (est != null) parts.push(`估按公式 3.37 + 0.0281 × ${row.profit.weightG}g = ¥${est}`);
+  if (est != null) parts.push(`服务端估算${row.profit.deliveryGroup ? `(${row.profit.deliveryGroup})` : ''} = ¥${est}`);
   if (parts.length) return `国际配送 ${parts.join(' | ')}`;
   if (row.profit?.weightMissing) return '无重量数据(妙手未称重 + SKU 未缓存),配送费隐含在 16% 代理佣金预估内';
   return '无应计数据(未妥投或 Ozon 未生成)';
@@ -551,7 +551,7 @@ onUnmounted(() => {
               <div class="amt-row sub" :title="saleFeeTitle(row)"><span class="amt-name">销售佣金</span><span class="amt-val" :class="{ muted: row.accrual?.saleFee == null }">{{ row.accrual?.saleFee != null ? fmtMoney(row.accrual.saleFee) : '—' }}</span></div>
               <!-- 国际配送(实际):应计 type 67 -->
               <div class="amt-row sub" :title="deliveryTitle(row)"><span class="amt-name">国际配送</span><span class="amt-val" :class="{ muted: row.accrual?.delivery == null }">{{ row.accrual?.delivery != null ? fmtMoney(row.accrual.delivery) : '—' }}</span></div>
-              <!-- 国际配送(估):公式 3.37 + 0.0281 × weight_g 估算 -->
+              <!-- 国际配送(估):服务端按配送方式估算(OGL 分档/非 OGL 线性) -->
               <div class="amt-row sub muted" :title="deliveryTitle(row)"><span class="amt-name">国际配送(估)</span><span class="amt-val" :class="{ muted: row.profit?.delivery == null }">{{ row.profit?.delivery != null ? fmtMoney(row.profit.delivery) : '—' }}</span></div>
               <!-- 重量(实际):来源=订单称重 或 Ozon后台同步SKU加权(整数 g) -->
               <div class="amt-row sub" :title="weightTitle(row)"><span class="amt-name">{{ weightLabel(row) }}</span><span class="amt-val" :class="{ muted: row.weightG == null }">{{ row.weightG != null ? Math.floor(row.weightG) + 'g' : '—' }}</span></div>

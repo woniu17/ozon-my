@@ -11,6 +11,7 @@ import { ok } from '../utils/response.js';
 import logger from '../middleware/log.js';
 import { db } from '../db/index.js';
 import * as priceDao from '../db/dao/sqlite/price-dao.js';
+import { getRubCnyRate } from '../db/dao/sqlite/accrual-dao.js';
 import { enqueuePriceWatch, ensureWorker, listPriceWatchTasks } from '../services/price-watch-queue.js';
 import { productInfoPricesV5, productImportPrices } from '../services/ozon-opi.js';
 import {
@@ -20,6 +21,7 @@ import {
   suggestPrice,
 } from '../services/profit-estimator.js';
 import { OGL_TARIFF_GROUPS } from '../services/ogl-freight.js';
+import { buildPricingPreview } from '../services/pricing-preview.js';
 
 const router = Router();
 
@@ -36,6 +38,8 @@ const ESTIMATOR_PARAMS = {
   freightModel: 'ogl',
 };
 
+// 预览接口单次最多行数(价格管理一页 ≤100;扫描发货一次 50 个包裹可含多商品行)
+const PREVIEW_MAX_ITEMS = 500;
 // Ozon 限频:每商品每小时改价 ≤10 次
 const PRICE_UPDATE_HOURLY_LIMIT = 10;
 // 改价提交后延迟回读校验(价格生效是异步的,参考入库轮询经验)
@@ -141,6 +145,39 @@ router.get('/admin/api/price-manage/stores', (_req, res) => {
   res.json(ok(priceDao.priceCacheStores()));
 });
 
+// ── 价格/利润统一预览(价格管理 / 采购调价 / H5 / 安卓共用) ──
+// 唯一公式源:services/pricing-preview.js → profit-estimator/ogl-freight。
+// 价格管理调用方必须显式传 tplIntegrationType='ozon_outsourced';采购弹窗传订单实际配送方式。
+router.post('/admin/api/price-manage/preview', (req, res, next) => {
+  try {
+    const b = req.body || {};
+    const items = Array.isArray(b.items) ? b.items : null;
+    if (!items || items.length === 0) {
+      return res.status(400).json({ ok: false, message: 'items 必填且不能为空' });
+    }
+    if (items.length > PREVIEW_MAX_ITEMS) {
+      return res.status(400).json({ ok: false, message: `items 最多 ${PREVIEW_MAX_ITEMS} 行` });
+    }
+    const startedAt = Date.now();
+    const rateInfo = getRubCnyRate();
+    const result = buildPricingPreview({
+      items,
+      deliveryMethodName: b.deliveryMethodName || null,
+      tplIntegrationType: b.tplIntegrationType || null,
+      rubCnyRate: rateInfo?.rate || null,
+    });
+    const errors = result.items.filter((it) => it.error).length;
+    logger.info(
+      { items: items.length, errors, hasPackage: !!result.package, durationMs: Date.now() - startedAt },
+      '[price-preview]'
+    );
+    res.json(ok(result));
+  } catch (e) {
+    logger.warn({ err: e?.message }, '[price-preview] failed');
+    next(e);
+  }
+});
+
 // ── 商品列表(筛选/排序/分页) ──
 router.get('/admin/api/price-manage/list', (req, res) => {
   const q = req.query;
@@ -158,6 +195,7 @@ router.get('/admin/api/price-manage/list', (req, res) => {
     page: q.page || 1,
     pageSize: q.pageSize || 20,
     ...ESTIMATOR_PARAMS,
+    rubCnyRate: getRubCnyRate()?.rate || null,
   })));
 });
 
@@ -219,7 +257,14 @@ router.post('/admin/api/price-manage/price-watch/fetch', async (req, res, next) 
 
 // ── 顶部统计条 ──
 router.get('/admin/api/price-manage/summary', (_req, res) => {
-  res.json(ok(priceDao.priceManageSummary(ESTIMATOR_PARAMS)));
+  res.json(
+    ok(
+      priceDao.priceManageSummary({
+        ...ESTIMATOR_PARAMS,
+        rubCnyRate: getRubCnyRate()?.rate || null,
+      })
+    )
+  );
 });
 
 // ── 维护采购价/重量(写 product_data_cache 自定义列) ──
@@ -299,19 +344,33 @@ router.post('/admin/api/price-manage/price-update', async (req, res, next) => {
     let source = 'manual';
     if (targetRate != null && targetRate !== '') {
       const pdc = priceDao.getSkuCustoms(sku);
-      const suggested = suggestPrice({
+      const rubCnyRate = getRubCnyRate()?.rate || null;
+      const base = {
         purchaseCny: pdc?.custom_purchase_price,
         weightG: pdc?.weight_g,
         targetRate: Number(targetRate),
         // 价格管理默认 OGL(2026-10-27 用户确认:后续订单均为 OGL 配送)
         tplIntegrationType: 'ozon_outsourced',
-      });
+      };
+      const suggested = suggestPrice({ ...base, rubCnyRate });
       if (suggested == null) {
         return res.status(400).json({ ok: false, message: '目标定价需先维护采购价与重量' });
       }
       // 与前端同口径:建议价向上取整到整数元
       const suggestedCeil = Math.ceil(suggested);
       if (Math.abs(price - suggestedCeil) > 0.05) {
+        // 硬切换(2026-12-14):旧客户端仍按不含电子服务费的旧公式算建议价。
+        // 识别出来给升级提示,避免用户误以为是普通价格漂移。
+        const legacySuggested = suggestPrice({ ...base, rubCnyRate: null });
+        const legacyCeil = legacySuggested != null ? Math.ceil(legacySuggested) : null;
+        if (legacyCeil != null && Math.abs(price - legacyCeil) <= 0.05 && legacyCeil !== suggestedCeil) {
+          logger.warn({ sku, targetRate, legacyCeil, suggestedCeil }, '[price-update] legacy suggestion rejected');
+          return res.status(400).json({
+            ok: false,
+            code: 'CLIENT_OUTDATED',
+            message: `客户端版本过旧(未含电子服务费),服务端建议价 ¥${suggestedCeil};请更新安卓 APP 后重试`,
+          });
+        }
         return res.status(400).json({ ok: false, message: `新价与服务端建议价不一致(建议 ¥${suggestedCeil}),请刷新后重试` });
       }
       source = 'target';

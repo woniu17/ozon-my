@@ -201,7 +201,7 @@
               <view class="po2-price-row"><text class="po2-price-label">单件采购</text><text class="po2-price-val">¥{{ p.unitCost.toFixed(2) }}</text></view>
               <view class="po2-price-row">
                 <text class="po2-price-label">单件利润</text>
-                <text class="po2-price-val" :class="p.qty > 0 ? (p.profit / p.qty >= 0 ? 'pos' : 'neg') : ''">{{ p.qty > 0 ? (p.profit / p.qty).toFixed(2) : '0.00' }}</text>
+                <text class="po2-price-val" :class="p.qty > 0 && p.profit != null ? (p.profit / p.qty >= 0 ? 'pos' : 'neg') : ''">{{ p.qty > 0 && p.profit != null ? (p.profit / p.qty).toFixed(2) : '—' }}</text>
               </view>
             </view>
           </view>
@@ -247,6 +247,12 @@
                   <text class="po2-cmp-new"></text>
                 </view>
                 <view class="po2-cmp-tr">
+                  <text class="po2-cmp-label">电子服务费</text>
+                  <text class="po2-cmp-old">{{ p.oldServiceFee != null ? p.oldServiceFee.toFixed(2) : '—' }}</text>
+                  <text class="po2-cmp-arrow">→</text>
+                  <text class="po2-cmp-new">{{ p.newServiceFee != null ? p.newServiceFee.toFixed(2) : '—' }}</text>
+                </view>
+                <view class="po2-cmp-tr">
                   <text class="po2-cmp-label">利润</text>
                   <text class="po2-cmp-old" :class="{ neg: p.oldProfit < 0 }">{{ p.oldProfit != null ? p.oldProfit.toFixed(2) : '—' }}</text>
                   <text class="po2-cmp-arrow">→</text>
@@ -264,7 +270,7 @@
           </view>
         </view>
         <view class="pe-total">
-          采购合计 ¥{{ profitTotal.alloc.toFixed(2) }} · 预估利润合计 <b :class="{ neg: profitTotal.profit < 0 }">¥{{ profitTotal.profit.toFixed(2) }}</b><text v-if="profitTotal.rateC != null"> · 成本利润率 {{ profitTotal.rateC.toFixed(1) }}%</text>
+          采购合计 ¥{{ profitTotal.alloc.toFixed(2) }} · 预估利润合计 <b :class="{ neg: profitTotal.profit < 0 }">¥{{ profitTotal.profit.toFixed(2) }}</b><text v-if="profitTotal.rateC != null"> · 成本利润率 {{ profitTotal.rateC.toFixed(1) }}%</text><text v-if="previewLoading"> · 计算中…</text><text v-else-if="previewError" class="neg"> · 利润计算暂不可用</text>
         </view>
       </view>
 
@@ -457,7 +463,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed } from 'vue';
+import { ref, reactive, computed, watch, onUnmounted } from 'vue';
 import { onLoad } from '@dcloudio/uni-app';
 import {
   getOrderDetail,
@@ -474,7 +480,7 @@ import {
   getPddPromotions,
   getAli1688Promotions,
 } from '../../api/order.js';
-import { getSkusInfo, setSkuCustoms, updatePrice } from '../../api/price-manage.js';
+import { getSkusInfo, setSkuCustoms, updatePrice, previewPricing } from '../../api/price-manage.js';
 import { fmtMoney, fmtTime } from '../../utils/fmt.js';
 
 const packageId = ref('');
@@ -669,23 +675,26 @@ async function saveLogi(g) {
 }
 
 // ════════════════════════════════════════════════════════════
-// 利润预估与一键调价(2026-09-20,口径同价格管理单件)
-// 常量镜像 profit-estimator.js(服务端单点维护,前端预览)
+// 利润预估与一键调价(2026-09-20;2026-12-14 改为服务端统一预览)
+// 客户端不再保留佣金/配送/服务费公式:POST /price-manage/preview
 // ════════════════════════════════════════════════════════════
-const PM_COMMISSION_RATE = 0.16;
-const PM_DELIVERY_BASE_CNY = 3.37;
-const PM_DELIVERY_PER_G_CNY = 0.0281;
 const RATE_OPTIONS = [50, 60, 70, 80, 90, 100, 110, 120, 140, 160, 180, 200]; // 目标成本利润率(%)
 const RATE_LABELS = RATE_OPTIONS.map((r) => r + '%');
 const DEFAULT_RATE = 100;
 
 const skuPricing = ref({});   // sku → 定价信息(现价/重量/缓存命中)
-const poRates = reactive({}); // sku → 目标率(未选默认 50%)
+const poRates = reactive({}); // sku → 目标率(未选默认 100%)
 const adjustingSku = ref('');
+
+const pricingPreview = ref({ items: [], package: null });
+const previewLoading = ref(false);
+const previewError = ref('');
+let previewSeq = 0;
+let previewTimer = null;
 
 async function loadSkuPricing() {
   const skus = [...new Set(items.value.map((it) => it.sku).filter(Boolean))];
-  if (!skus.length) { skuPricing.value = {}; return; }
+  if (!skus.length) { skuPricing.value = {}; schedulePreview(); return; }
   try {
     const list = await getSkusInfo(skus);
     const map = {};
@@ -694,34 +703,12 @@ async function loadSkuPricing() {
   } catch (e) {
     console.warn('[profit-est] skus-info failed', e);
   }
-}
-
-function unitDeliveryOf(weightG) {
-  const w = Number(weightG);
-  if (!(w > 0)) return null;
-  return PM_DELIVERY_BASE_CNY + PM_DELIVERY_PER_G_CNY * w;
-}
-
-// 单行利润(单件口径:佣金 16% + 单件配送×数量;无重量不扣配送标"估")
-function calcProfit(it, alloc) {
-  const qty = Number(it.quantity) || 0;
-  const price = Number(it.price) || 0;
-  const unitDelivery = unitDeliveryOf(skuPricing.value[it.sku]?.weightG);
-  const revenue = price * qty;
-  const commission = revenue * PM_COMMISSION_RATE;
-  const delivery = unitDelivery != null ? unitDelivery * qty : null;
-  const profit = revenue - commission - (delivery || 0) - alloc;
-  return {
-    profit: Math.round(profit * 100) / 100,
-    profitRateCost: alloc > 0 ? Math.round((profit / alloc) * 10000) / 100 : null,
-    delivery,
-  };
+  schedulePreview();
 }
 
 // manage 视图:每行有效分摊(与将保存口径一致)
-// 有 pendingAdd(待新增采购暂存)时直接用其分摊值——auto 模式下它已是"未删除已有 + 新增加权"的行总额;
-// 否则 = 未删除已有采购的行分摊合计
-const profitRows = computed(() => {
+// 有 pendingAdd 时直接用其分摊值;否则 = 未删除已有采购的行分摊合计
+function allocByItem() {
   const keptByItem = new Map();
   if (pendingAdd.value) {
     for (const it of pendingAdd.value.body.items || []) {
@@ -733,39 +720,99 @@ const profitRows = computed(() => {
       keptByItem.set(l.ozonOrderItemId, (keptByItem.get(l.ozonOrderItemId) || 0) + (Number(l.allocatedAmount) || 0));
     }
   }
+  return keptByItem;
+}
+
+function previewPayload() {
+  const keptByItem = allocByItem();
   return items.value.map((it) => {
+    const qty = Number(it.quantity) || 0;
+    const alloc = Number(keptByItem.get(it.id) || 0);
+    const unitCost = qty > 0 ? alloc / qty : 0;
+    const info = skuPricing.value[it.sku] || null;
+    return {
+      sku: it.sku || undefined,
+      amountCny: Number(it.price) || 0,
+      purchaseCny: unitCost > 0 ? Math.round(unitCost * 100) / 100 : 0,
+      qty,
+      targetRate: (poRates[it.sku] || DEFAULT_RATE) / 100,
+      listingPrice: info?.price ?? undefined,
+    };
+  });
+}
+
+async function runPreview() {
+  if (!items.value.length) {
+    pricingPreview.value = { items: [], package: null };
+    previewError.value = '';
+    return;
+  }
+  const seq = ++previewSeq;
+  previewLoading.value = true;
+  try {
+    const data = await previewPricing({
+      items: previewPayload(),
+      deliveryMethodName: pkg.value?.deliveryMethod || undefined,
+      tplIntegrationType: pkg.value?.tplIntegrationType || undefined,
+    });
+    if (seq !== previewSeq) return;
+    pricingPreview.value = { items: data.items || [], package: data.package || null };
+    previewError.value = '';
+  } catch (e) {
+    if (seq !== previewSeq) return;
+    pricingPreview.value = { items: [], package: null };
+    previewError.value = e.message || '利润计算暂不可用';
+  } finally {
+    if (seq === previewSeq) previewLoading.value = false;
+  }
+}
+
+function schedulePreview() {
+  if (previewTimer) clearTimeout(previewTimer);
+  previewTimer = setTimeout(runPreview, 300);
+}
+
+// 利润行:全部字段来自服务端预览
+const profitRows = computed(() => {
+  const keptByItem = allocByItem();
+  return items.value.map((it, idx) => {
     const alloc = Math.round((keptByItem.get(it.id) || 0) * 100) / 100;
     const qty = Number(it.quantity) || 0;
     const price = Number(it.price) || 0;
     const info = skuPricing.value[it.sku] || null;
     const unitCost = qty > 0 ? alloc / qty : 0;
-    const unitDelivery = unitDeliveryOf(info?.weightG);
     const rate = poRates[it.sku] || DEFAULT_RATE;
-    const base = calcProfit(it, alloc);
-    const suggested = unitCost > 0 && unitDelivery != null
-      ? Math.ceil((unitCost * (1 + rate / 100) + unitDelivery) / (1 - PM_COMMISSION_RATE))
-      : null;
-    // 单价调整对比(单件口径,与 Web 端一致):调整前=当前上架价,调整后=建议价
-    const oldPrice = info?.price ?? null;
-    const oldCommission = oldPrice != null ? oldPrice * PM_COMMISSION_RATE : null;
-    const newCommission = suggested != null ? suggested * PM_COMMISSION_RATE : null;
-    const oldProfit = oldPrice != null && unitDelivery != null
-      ? Math.round((oldPrice * (1 - PM_COMMISSION_RATE) - unitDelivery - unitCost) * 100) / 100 : null;
-    const newProfit = suggested != null && unitDelivery != null
-      ? Math.round((suggested * (1 - PM_COMMISSION_RATE) - unitDelivery - unitCost) * 100) / 100 : null;
-    const oldRateC = oldProfit != null && unitCost > 0 ? Math.round((oldProfit / unitCost) * 1000) / 1000 : null;
-    const newRateC = newProfit != null && unitCost > 0 ? Math.round((newProfit / unitCost) * 1000) / 1000 : null;
+    const pv = pricingPreview.value.items?.[idx] || null;
+    const unit = pv?.unit || null;
+    const line = pv?.line || null;
+    const listing = pv?.listing || null;
+    const sug = pv?.suggested || null;
+    const unitDelivery = unit?.delivery ?? null;
     return {
       itemId: it.id, sku: it.sku, offerId: it.offerId, title: it.title, picUrl: it.picUrl,
-      qty, price, alloc, rate, ...base,
-      listingPrice: oldPrice, suggested, unitCost, unitDelivery,
-      oldCommission, newCommission, oldProfit, newProfit, oldRateC, newRateC,
-      canAdjust: !!(it.sku && unitCost > 0 && unitDelivery != null && info?.inCache && info?.hasProductId),
+      qty, price, alloc, rate,
+      profit: line?.profit ?? null,
+      profitRateCost: line?.profitRateCost ?? null,
+      delivery: line?.delivery ?? null,
+      listingPrice: info?.price ?? null,
+      suggested: sug?.ceil ?? null,
+      unitCost, unitDelivery,
+      oldCommission: listing?.commission ?? null,
+      newCommission: sug?.commission ?? null,
+      oldServiceFee: listing?.serviceFee ?? null,
+      newServiceFee: sug?.serviceFee ?? null,
+      oldProfit: listing?.profit ?? null,
+      newProfit: sug?.profit ?? null,
+      oldRateC: listing?.profitRateCost != null ? listing.profitRateCost / 100 : null,
+      newRateC: sug?.profitRateCost != null ? sug.profitRateCost / 100 : null,
+      canAdjust: !!(it.sku && unitCost > 0 && unit && sug && info?.inCache && info?.hasProductId),
       // 取整(手动改价模式):只需 SKU 在价格缓存且有 product_id,且当前有现价
       canRoundUp: !!(it.sku && info?.inCache && info?.hasProductId && (info?.price ?? null) != null),
       missingWhy: !it.sku ? '订单商品缺 SKU'
         : unitCost <= 0 ? '分摊金额为 0'
-        : unitDelivery == null ? 'SKU 未维护重量(价格管理)'
+        : !pv ? '利润计算中…'
+        : pv.error === 'missing_purchase' ? '分摊金额为 0'
+        : unit?.weightMissing ? 'SKU 未维护重量(价格管理)'
         : !info?.inCache ? '不在价格缓存'
         : !info?.hasProductId ? '缺少 product_id'
         : '',
@@ -775,13 +822,20 @@ const profitRows = computed(() => {
 
 const profitTotal = computed(() => {
   const alloc = Math.round(profitRows.value.reduce((s, p) => s + p.alloc, 0) * 100) / 100;
-  const profit = Math.round(profitRows.value.reduce((s, p) => s + p.profit, 0) * 100) / 100;
+  const pkgPreview = pricingPreview.value.package;
   return {
     alloc,
-    profit,
-    rateC: alloc > 0 ? Math.round((profit / alloc) * 1000) / 10 : null, // 成本利润率%(1位小数)
+    profit: pkgPreview?.profit ?? 0,
+    rateC: pkgPreview?.profitRateCost ?? null, // 成本利润率%(1位小数)
   };
 });
+
+// 分摊/关联变化 → 重新预览
+watch(
+  () => JSON.stringify({ p: pendingAdd.value?.body?.items || null, l: links.value, r: pendingRemoves.value }),
+  () => { if (items.value.length) schedulePreview(); }
+);
+onUnmounted(() => { if (previewTimer) clearTimeout(previewTimer); });
 
 // 单价调整折叠(默认收起,按 SKU 记忆展开状态)
 const cmpExpanded = reactive({});
@@ -789,6 +843,8 @@ function toggleCmp(sku) { cmpExpanded[sku] = !cmpExpanded[sku]; }
 
 function onRatePick(p, e) {
   poRates[p.sku] = RATE_OPTIONS[Number(e.detail.value)];
+  pricingPreview.value = { items: [], package: null }; // 旧建议价在请求期间不可点
+  schedulePreview();
 }
 
 // 一键调价:先同步成本基准(本单分摊单价)再走价格管理改价(服务端按基准复算校验)

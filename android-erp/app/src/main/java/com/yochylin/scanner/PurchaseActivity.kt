@@ -47,6 +47,8 @@ import com.yochylin.scanner.model.PoPackage
 import com.yochylin.scanner.model.PurchaseItem
 import com.yochylin.scanner.model.PurchaseItemArg
 import com.yochylin.scanner.model.PurchaseLink
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.Locale
@@ -115,31 +117,47 @@ class PurchaseActivity : ComponentActivity() {
 
     private val PM_TARGET_RATES = listOf(50, 60, 70, 80, 90, 100, 110, 120, 140, 160, 180, 200)
     private val PM_DEFAULT_RATE = 100
-    private val PM_COMMISSION_RATE = 0.16
-    private val PM_DELIVERY_BASE_CNY = 3.37
-    private val PM_DELIVERY_PER_G_CNY = 0.0281
 
-    // OGL 分档运费(2026-10-27,镜像后端 services/ogl-freight.js + H5 utils/ogl-freight.js)
-    // 计费:运费 = 固定费用 + 每克单价 × 重量(克);评分组由「申报价值(CNY) × 重量(g)」二维决定。
-    private data class OglGroup(
-        val key: String,
-        val name: String,
-        val valueMin: Double,
-        val valueMax: Double,
-        val weightMinG: Double,
-        val weightMaxG: Double,
-        val fixedFee: Double,
-        val perGram: Double
+    // 服务端统一预览(2026-12-14):客户端不再保留佣金/配送/服务费公式。
+    private data class PreviewBreakdown(
+        val commission: Double? = null,
+        val delivery: Double? = null,
+        val serviceFee: Double? = null,
+        val profit: Double? = null,
+        val profitRateCost: Double? = null,
+        val profitRateSale: Double? = null,
+        val escrow: Double? = null,
+        val weightMissing: Boolean = false
+    )
+    private data class PreviewSuggested(
+        val ceil: Double? = null,
+        val commission: Double? = null,
+        val delivery: Double? = null,
+        val serviceFee: Double? = null,
+        val profit: Double? = null,
+        val profitRateCost: Double? = null,
+        val profitRateSale: Double? = null
+    )
+    private data class PreviewItem(
+        val unit: PreviewBreakdown? = null,
+        val line: PreviewBreakdown? = null,
+        val listing: PreviewBreakdown? = null,
+        val suggested: PreviewSuggested? = null,
+        val error: String? = null
+    )
+    private data class PreviewPackage(
+        val profit: Double? = null,
+        val profitRateCost: Double? = null,
+        val purchase: Double? = null,
+        val weightMissing: Boolean = false
     )
 
-    private val OGL_TARIFF_GROUPS = listOf(
-        OglGroup("extra_small", "Extra Small", 0.01, 135.0, 1.0, 500.0, 2.90, 0.0247),
-        OglGroup("budget", "Budget", 0.01, 135.0, 501.0, 35000.0, 22.25, 0.0164),
-        OglGroup("small", "Small", 135.01, 635.0, 1.0, 2000.0, 15.48, 0.0242),
-        OglGroup("big", "Big", 135.01, 635.0, 2001.0, 35000.0, 34.82, 0.0164),
-        OglGroup("premium_small", "Premium Small", 635.01, 22525.0, 1.0, 5000.0, 21.28, 0.0242),
-        OglGroup("premium_big", "Premium Big", 635.01, 22525.0, 5001.0, 35000.0, 59.97, 0.0222)
-    )
+    private val previewByItem = HashMap<String, PreviewItem>() // itemIndex -> 预览
+    private var previewPackage: PreviewPackage? = null
+    private var previewLoading = false
+    private var previewError: String? = null
+    private var previewJob: Job? = null
+    private var previewSeq = 0
 
     private val skuPricing = HashMap<String, SkuPriceInfo>() // sku -> 定价信息
     private val poRateChoice = HashMap<String, Int>()        // sku -> 目标成本利润率(默认100)
@@ -523,13 +541,13 @@ class PurchaseActivity : ComponentActivity() {
         // 商品与分摊卡（有待新增时展示"最终分摊"，即分摊确认区）——置于采购信息上方
         val allocCard = card()
         allocCard.addView(sectionTitle(if (pendingAdd != null) "商品与分摊 · 含待新增" else "商品与分摊"))
-        for (it in items) {
+        items.forEachIndexed { idx, it ->
             val alloc = allocMap[it.id ?: it.itemId] ?: 0.0
             val qty = it.quantity ?: 0.0
             val unitCost = if (qty > 0) alloc / qty else 0.0
             allocCard.addView(buildAllocRow(it, alloc))
             // 单价调整折叠区（与分摊确认页一致：编辑已有采购时同样可调价）
-            allocCard.addView(buildPriceAdjust(it, unitCost))
+            allocCard.addView(buildPriceAdjust(it, unitCost, idx))
         }
         allocCard.addView(buildProfitTotalLine(allocMap))
         purchaseContent.addView(allocCard)
@@ -708,6 +726,7 @@ class PurchaseActivity : ComponentActivity() {
                 pendingAdd = null
                 logisticsInput = ""
                 renderManage()
+                schedulePreview()
             }
         )
         card.addView(actionRow)
@@ -868,6 +887,7 @@ class PurchaseActivity : ComponentActivity() {
                 if (removing) pendingRemoves.remove(g.purchaseOrderId)
                 else pendingRemoves.add(g.purchaseOrderId)
                 renderManage()
+                schedulePreview()
             }
         )
         card.addView(actionRow)
@@ -1955,18 +1975,23 @@ class PurchaseActivity : ComponentActivity() {
     }
 
     /** 单价调整折叠区：默认收起；展开后可选目标率、一键调价/取整，并展示单件利润对比 */
-    private fun buildPriceAdjust(it: PkgItem, unitCost: Double): View {
+    private fun buildPriceAdjust(it: PkgItem, unitCost: Double, idx: Int): View {
         val sku = it.sku ?: ""
         val info = skuPricing[sku]
-        val unitDelivery = if (info != null) poUnitDelivery(info.weightG, it.price) else null
+        val pv = previewByItem[idx.toString()]
+        val unit = pv?.unit
+        val listing = pv?.listing
+        val sug = pv?.suggested
+        val unitDelivery = unit?.delivery
         val rate = poRateChoice[sku] ?: PM_DEFAULT_RATE
-        val suggested = if (unitCost > 0 && unitDelivery != null) suggestedPrice(unitCost, rate, info?.weightG) else null
-        val canAdjust = sku.isNotBlank() && unitCost > 0 && unitDelivery != null && info != null && info.inCache && info.hasProductId
+        val suggested = sug?.ceil
+        val canAdjust = sku.isNotBlank() && unitCost > 0 && unit != null && sug != null && info != null && info.inCache && info.hasProductId
         val canRoundUp = sku.isNotBlank() && info != null && info.inCache && info.hasProductId && info.price != null
         val missingWhy = when {
             sku.isBlank() -> "订单商品缺 SKU"
             unitCost <= 0 -> "分摊金额为 0"
-            unitDelivery == null -> "SKU 未维护重量(价格管理)"
+            pv == null -> if (previewLoading) "利润计算中…" else (previewError ?: "利润计算暂不可用")
+            unit?.weightMissing == true -> "SKU 未维护重量(价格管理)"
             info == null || !info.inCache -> "不在价格缓存(先在价格管理同步价格)"
             !info.hasProductId -> "商品缺少 product_id"
             else -> ""
@@ -2038,7 +2063,10 @@ class PurchaseActivity : ComponentActivity() {
                     selectedIndex = PM_TARGET_RATES.indexOf(rate),
                 ) { which ->
                     poRateChoice[sku] = PM_TARGET_RATES[which]
+                    previewByItem.clear()
+                    previewPackage = null
                     rerenderCurrent()
+                    schedulePreview()
                 }
             }
             ops.addView(rateBtn)
@@ -2099,17 +2127,20 @@ class PurchaseActivity : ComponentActivity() {
             ops.addView(roundBtn)
             box.addView(ops)
 
-            // 单件口径对比表
+            // 单件口径对比表（全部取服务端预览结果）
             val oldPrice = info.price
-            val oldCommission = oldPrice?.let { it * PM_COMMISSION_RATE }
-            val newCommission = suggested?.let { it * PM_COMMISSION_RATE }
-            val oldProfit = if (oldPrice != null && unitDelivery != null) round2(oldPrice * (1 - PM_COMMISSION_RATE) - unitDelivery - unitCost) else null
-            val newProfit = if (suggested != null && unitDelivery != null) round2(suggested * (1 - PM_COMMISSION_RATE) - unitDelivery - unitCost) else null
-            val oldRateC = if (oldProfit != null && unitCost > 0) oldProfit / unitCost else null
-            val newRateC = if (newProfit != null && unitCost > 0) newProfit / unitCost else null
+            val oldCommission = listing?.commission
+            val newCommission = sug?.commission
+            val oldFee = listing?.serviceFee
+            val newFee = sug?.serviceFee
+            val oldProfit = listing?.profit
+            val newProfit = sug?.profit
+            val oldRateC = listing?.profitRateCost?.let { it / 100 }
+            val newRateC = sug?.profitRateCost?.let { it / 100 }
             box.addView(cmpRow("销售单价", oldPrice?.let { fmtPlain(it) } ?: "—", suggested?.let { fmtPlain(it) } ?: "—", suggested != null))
             box.addView(cmpRow("ozon佣金", oldCommission?.let { fmtPlain(it) } ?: "—", newCommission?.let { fmtPlain(it) } ?: "—", newCommission != null))
             box.addView(cmpRow("国际物流费${if (unitDelivery == null) "(未维护重量,未扣)" else ""}", unitDelivery?.let { fmtPlain(it) } ?: "—", "", false))
+            box.addView(cmpRow("电子服务费", oldFee?.let { fmtPlain(it) } ?: "—", newFee?.let { fmtPlain(it) } ?: "—", newFee != null))
             box.addView(cmpRow("利润", oldProfit?.let { fmtPlain(it) } ?: "—", newProfit?.let { fmtPlain(it) } ?: "—", newProfit != null))
             box.addView(cmpRow("成本利润率", oldRateC?.let { "${ratePct(it)}%" } ?: "—", newRateC?.let { "${ratePct(it)}%" } ?: "—", newRateC != null))
             if (missingWhy.isNotEmpty()) {
@@ -2162,29 +2193,22 @@ class PurchaseActivity : ComponentActivity() {
         return row
     }
 
-    /** 单价调整合计行（H5 profitTotal 同构） */
+    /** 单价调整合计行:直接使用服务端整包口径(整包一份配送/电子服务费) */
     private fun buildProfitTotalLine(allocMap: Map<String, Double>): View {
-        val previewTotal = allocMap.values.sum()
-        var profit = 0.0
-        var allWeighted = true
-        for (it in items) {
-            val amt = allocMap[it.id ?: it.itemId] ?: 0.0
-            val qty = it.quantity ?: 0.0
-            val unitCost = if (qty > 0) amt / qty else 0.0
-            val info = it.sku?.let { sku -> skuPricing[sku] }
-            val unitDelivery = if (info != null) poUnitDelivery(info.weightG, it.price) else null
-            if (unitDelivery == null) allWeighted = false
-            val revenue = (it.price ?: 0.0) * qty
-            val delivery = unitDelivery?.let { it * qty } ?: 0.0
-            profit += revenue * (1 - PM_COMMISSION_RATE) - delivery - amt
-        }
-        val rateC = if (previewTotal > 0) profit / previewTotal * 100 else null
+        val purchase = allocMap.values.sum()
+        val profit = previewPackage?.profit
+        val rateC = previewPackage?.profitRateCost
         return TextView(this).apply {
             text = buildString {
-                append("采购合计 ").append(fmtMoney(previewTotal))
-                append(" · 预估利润合计 ").append(fmtMoney(profit))
-                if (rateC != null) append(" · 成本利润率 ").append(String.format(Locale.US, "%.1f", rateC)).append("%")
-                if (!allWeighted) append("(部分行未扣配送)")
+                append("采购合计 ").append(fmtMoney(purchase))
+                if (profit != null) {
+                    append(" · 预估利润合计 ").append(fmtMoney(profit))
+                    if (rateC != null) append(" · 成本利润率 ").append(String.format(Locale.US, "%.1f", rateC)).append("%")
+                } else {
+                    append(" · 预估利润 ").append(if (previewError != null) "暂不可用" else "计算中…")
+                }
+                if (previewPackage?.weightMissing == true) append("(部分行未扣配送)")
+                if (previewError != null) append(" · ").append(previewError)
             }
             textSize = 12f
             setTextColor(Color.parseColor(COLOR_TEXT))
@@ -2193,58 +2217,113 @@ class PurchaseActivity : ComponentActivity() {
         }
     }
 
-    // ── 单价调整数据/动作（与 H5 adjustSkuPrice/roundUpPrice 同构,2026-10-27 对齐 OGL 分档） ──
-    private fun oglDelivery(valueCny: Double?, weightG: Double?): Double? {
-        val v = valueCny ?: return null
-        val w = weightG ?: return null
-        if (w <= 0) return null
-        val group = OGL_TARIFF_GROUPS.firstOrNull {
-            v >= it.valueMin && v <= it.valueMax && w >= it.weightMinG && w <= it.weightMaxG
-        } ?: return null
-        return round2(group.fixedFee + group.perGram * w)
+    // ── 单价调整数据/动作:全部走服务端统一预览(2026-12-14) ──
+    private fun JsonObject.optDoubleOrNull(key: String): Double? =
+        get(key)?.takeIf { !it.isJsonNull }?.asDouble
+
+    private fun parseBreakdown(o: JsonObject?): PreviewBreakdown? {
+        if (o == null || o.isJsonNull) return null
+        return PreviewBreakdown(
+            commission = o.optDoubleOrNull("commission"),
+            delivery = o.optDoubleOrNull("delivery"),
+            serviceFee = o.optDoubleOrNull("serviceFee"),
+            profit = o.optDoubleOrNull("profit"),
+            profitRateCost = o.optDoubleOrNull("profitRateCost"),
+            profitRateSale = o.optDoubleOrNull("profitRateSale"),
+            escrow = o.optDoubleOrNull("escrow"),
+            weightMissing = o.optBoolean("weightMissing")
+        )
     }
 
-    private fun abtDelivery(weightG: Double?): Double? {
-        val w = weightG ?: return null
-        if (w <= 0) return null
-        return round2(PM_DELIVERY_BASE_CNY + PM_DELIVERY_PER_G_CNY * w)
+    private fun parsePreviewItem(o: JsonObject): PreviewItem {
+        val sugObj = o.get("suggested")?.takeIf { !it.isJsonNull }?.asJsonObject
+        return PreviewItem(
+            unit = parseBreakdown(o.get("unit")?.takeIf { !it.isJsonNull }?.asJsonObject),
+            line = parseBreakdown(o.get("line")?.takeIf { !it.isJsonNull }?.asJsonObject),
+            listing = parseBreakdown(o.get("listing")?.takeIf { !it.isJsonNull }?.asJsonObject),
+            suggested = sugObj?.let {
+                PreviewSuggested(
+                    ceil = it.optDoubleOrNull("ceil"),
+                    commission = it.optDoubleOrNull("commission"),
+                    delivery = it.optDoubleOrNull("delivery"),
+                    serviceFee = it.optDoubleOrNull("serviceFee"),
+                    profit = it.optDoubleOrNull("profit"),
+                    profitRateCost = it.optDoubleOrNull("profitRateCost"),
+                    profitRateSale = it.optDoubleOrNull("profitRateSale")
+                )
+            },
+            error = o.optString("error").ifBlank { null }
+        )
     }
 
-    /** 单件口径配送费(OGL 分档,价值=单件售价;未命中 OGL 或越界回退 ABT 公式) */
-    private fun poUnitDelivery(weightG: Double?, valueCny: Double?): Double? {
-        val w = weightG ?: return null
-        if (w <= 0) return null
-        return oglDelivery(valueCny, w) ?: abtDelivery(w)
-    }
-
-    /**
-     * 目标成本利润率反推建议价(OGL 迭代求解,与 price-update 服务端校验同口径)。
-     * OGL 配送费取决于申报价值(=建议价本身),迭代 ≤6 次收敛(价值档宽)。
-     */
-    private fun suggestOglPrice(purchaseCny: Double, weightG: Double, targetRate: Double, commissionRate: Double): Double? {
-        val purchase = purchaseCny
-        val w = weightG
-        val r = targetRate
-        if (purchase <= 0 || w <= 0) return null
-        val denom = 1 - commissionRate
-        var price = (purchase * (1 + r) + (abtDelivery(w) ?: return null)) / denom
-        for (i in 0 until 6) {
-            val delivery = oglDelivery(price, w) ?: break
-            val next = (purchase * (1 + r) + delivery) / denom
-            if (Math.abs(next - price) < 0.005) {
-                price = next
-                break
-            }
-            price = next
+    private fun schedulePreview() {
+        previewJob?.cancel()
+        previewByItem.clear()
+        previewPackage = null
+        previewLoading = true
+        if (step == "manage") renderManage()
+        previewJob = lifecycleScope.launch {
+            delay(300)
+            runPreview()
         }
-        return round2(price)
     }
 
-    /** 建议价:OGL 迭代后向上取整到整数元(与 H5 suggested 同口径) */
-    private fun suggestedPrice(unitCost: Double, rate: Int, weightG: Double?): Double? {
-        if (unitCost <= 0 || weightG == null || weightG <= 0) return null
-        val s = suggestOglPrice(unitCost, weightG, rate / 100.0, PM_COMMISSION_RATE) ?: return null
-        return Math.ceil(s)
+    private suspend fun runPreview() {
+        if (step != "manage") return
+        val p = pkg ?: return
+        if (items.isEmpty()) return
+        val seq = ++previewSeq
+        previewLoading = true
+        val allocMap = itemAllocForManage()
+        val bodyItems = items.map {
+            val qty = it.quantity ?: 0.0
+            val alloc = allocMap[it.id ?: it.itemId] ?: 0.0
+            val unitCost = if (qty > 0) alloc / qty else 0.0
+            val info = it.sku?.let { sku -> skuPricing[sku] }
+            val rate = it.sku?.let { sku -> poRateChoice[sku] } ?: PM_DEFAULT_RATE
+            mapOf(
+                "sku" to (it.sku ?: ""),
+                "amountCny" to (it.price ?: 0.0),
+                "purchaseCny" to (if (unitCost > 0) round2(unitCost) else 0.0),
+                "qty" to qty,
+                "targetRate" to (rate / 100.0),
+                "listingPrice" to (info?.price ?: 0.0)
+            )
+        }
+        val body = mapOf(
+            "items" to bodyItems,
+            "deliveryMethodName" to (p.deliveryMethod ?: ""),
+            "tplIntegrationType" to (p.tplIntegrationType ?: "")
+        )
+        try {
+            val data = Api.post("/admin/api/price-manage/preview", body).asJsonObject
+            if (seq != previewSeq) return
+            previewByItem.clear()
+            data.get("items")?.takeIf { !it.isJsonNull }?.asJsonArray?.forEachIndexed { i, el ->
+                previewByItem[i.toString()] = parsePreviewItem(el.asJsonObject)
+            }
+            previewPackage = data.get("package")?.takeIf { !it.isJsonNull }?.asJsonObject?.let {
+                PreviewPackage(
+                    profit = it.optDoubleOrNull("profit"),
+                    profitRateCost = it.optDoubleOrNull("profitRateCost"),
+                    purchase = it.optDoubleOrNull("purchase"),
+                    weightMissing = it.optBoolean("weightMissing")
+                )
+            }
+            previewError = null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (seq != previewSeq) return
+            previewByItem.clear()
+            previewPackage = null
+            previewError = e.message ?: "利润计算暂不可用"
+        } finally {
+            if (seq == previewSeq) {
+                previewLoading = false
+                if (step == "manage") renderManage()
+            }
+        }
     }
 
     private fun round2(v: Double): Double = Math.round(v * 100) / 100.0
@@ -2276,6 +2355,7 @@ class PurchaseActivity : ComponentActivity() {
             } finally {
                 // 当前在采购管理(manage)或分摊确认(confirm)时都重渲染,刷新单价调整区
                 if (step == "manage") rerenderCurrent()
+                schedulePreview()
             }
         }
     }
@@ -2366,6 +2446,7 @@ class PurchaseActivity : ComponentActivity() {
         for (t in platTabs) stores[t.key]?.selected?.clear()
         step = "manage"
         renderManage()
+        schedulePreview()
         toast(if (sel.size > 1) "已暂存 ${sel.size} 笔采购,请在下方确认分摊后保存" else "已暂存,请在下方确认分摊后保存")
         // 异步查拼单提示：命中已关联其他包裹时,重算分摊并刷新预览
         val platform = sel.first().platformVal
@@ -2382,6 +2463,7 @@ class PurchaseActivity : ComponentActivity() {
                         if (pendingAdd != null) {
                             pendingAdd = buildPendingAdd(sel, lookupResult)
                             if (step == "manage") renderManage()
+                            schedulePreview()
                         }
                     }
                 } catch (e: Exception) {

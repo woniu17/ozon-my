@@ -77,6 +77,7 @@ data class Pkg(
     val systemWeightG: Double? = null,
     val buyerName: String? = null,
     val deliveryMethod: String? = null,
+    val tplIntegrationType: String? = null,
     val warehouse: String? = null,
     val returnState: String? = null,
     val returnStateName: String? = null,

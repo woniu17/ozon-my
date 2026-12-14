@@ -574,7 +574,7 @@ onUnmounted(() => {
         <header class="fin-head">
           <h2>已采购未结算</h2>
           <span class="badge" :class="summary.pending.estimated ? 'badge-est' : 'badge-real'">{{ summary.pending.estimated ? '估' : '实' }}</span>
-          <span v-if="summary.pending.estimated" class="est-hint">在途订单按预估口径:佣金 = 订单金额 × 16%,配送 = 3.37 + 0.0281 × 重量(g)</span>
+          <span v-if="summary.pending.estimated" class="est-hint">在途订单按预估口径:佣金 = 订单金额 × 16%;配送按实际配送方式(OGL 分档/非 OGL 线性)+ 电子服务费</span>
           <span v-if="summary.pending.truncated" class="truncated-hint" title="超出聚合上限,仅统计前 20000 单">数据量超出上限,统计可能不完整</span>
         </header>
         <div class="metric-grid">
@@ -591,7 +591,7 @@ onUnmounted(() => {
             <div class="m-value" :class="profitClass(-summary.pending.totalPurchaseAmount)">{{ fmtMoney(-summary.pending.totalPurchaseAmount) }}</div>
             <div class="m-sub">占订单金额 {{ pctOf(summary.pending.totalPurchaseAmount, summary.pending.totalOrderAmount) }}</div>
           </div>
-          <div class="metric" title="预估国际配送 = 3.37 + 0.0281 × 重量(g)">
+          <div class="metric" title="预估国际配送:OGL 按申报价值×重量分档;非 OGL 走线性兜底">
             <div class="m-label">国际配送(¥,估)</div>
             <div class="m-value" :class="profitClass(-summary.pending.totalDelivery)">{{ fmtMoney(-summary.pending.totalDelivery) }}</div>
             <div class="m-sub">占订单金额 {{ pctOf(summary.pending.totalDelivery, summary.pending.totalOrderAmount) }}</div>
@@ -601,12 +601,17 @@ onUnmounted(() => {
             <div class="m-value" :class="profitClass(-summary.pending.totalCommission)">{{ fmtMoney(-summary.pending.totalCommission) }}</div>
             <div class="m-sub">占订单金额 {{ pctOf(summary.pending.totalCommission, summary.pending.totalOrderAmount) }}</div>
           </div>
+          <div class="metric" title="OGL 电子服务费 = 每件 max(15₽, min(200₽, 货值₽×2%))，按汇率折算">
+            <div class="m-label">电子服务费(¥,估)</div>
+            <div class="m-value" :class="profitClass(-summary.pending.totalServiceFee)">{{ fmtMoney(-(summary.pending.totalServiceFee || 0)) }}</div>
+            <div class="m-sub">占订单金额 {{ pctOf(summary.pending.totalServiceFee, summary.pending.totalOrderAmount) }}</div>
+          </div>
           <div class="metric" title="在途订单已落库的其它应计费用合计(尚未计入预估利润)">
             <div class="m-label">其它应计项目汇总(¥)</div>
             <div class="m-value" :class="profitClass(otherAccrualTotal('pending'))">{{ fmtMoney(otherAccrualTotal('pending')) }}</div>
             <div class="m-sub">占订单金额 {{ pctOf(otherAccrualTotal('pending'), summary.pending.totalOrderAmount) }}</div>
           </div>
-          <div class="metric" title="预收回款 = 订单金额 − 预估佣金 − 预估配送(在途)">
+          <div class="metric" title="预收回款 = 订单金额 − 预估佣金 − 预估配送 − 电子服务费(在途)">
             <div class="m-label">回款(¥,估)</div>
             <div class="m-value">{{ fmtMoney(summary.pending.totalPayout) }}</div>
           </div>
@@ -718,7 +723,7 @@ onUnmounted(() => {
               <th>订单金额(¥)</th>
               <th>采购成本(¥)</th>
               <th title="真实口径为应计销售佣金(69);预估口径为订单金额×16%">销售佣金</th>
-              <th title="真实口径为应计国际配送(67);预估口径为 3.37+0.0281×重量">国际配送</th>
+              <th title="真实口径为应计国际配送(67);预估口径按配送方式(OGL 分档/非 OGL 线性)">国际配送</th>
               <th>其它费用(¥)</th>
               <th title="回款 =(销售收款+应计合计)×汇率;预估为 escrow">回款(¥)</th>
               <th>利润(¥)</th>

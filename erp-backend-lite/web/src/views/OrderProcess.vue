@@ -25,9 +25,8 @@ import {
   getPendingExportState,
   getPurchaseHistory,
 } from '../api/order-process.js';
-import { getSkusInfo, setSkuCustoms, updatePrice } from '../api/price-manage.js';
+import { getSkusInfo, setSkuCustoms, updatePrice, previewPricing } from '../api/price-manage.js';
 import { getOrderPriceWatchSnapshots, fetchOrderPriceWatchSnapshot, getOrderPriceWatchTask } from '../api/price-watch.js';
-import { oglDelivery, abtDelivery, suggestOglPrice } from '../utils/ogl-freight.js';
 import { useToast } from '../components/useToast.js';
 import { useConfirmStore } from '../stores/confirm.js';
 import AppModal from '../components/AppModal.vue';
@@ -1350,6 +1349,7 @@ watch(autoPreview, (pv) => {
       purchaseForm.items[idx].amount = String(it.previewAmount);
     }
   });
+  if (purchaseForm.items.length) schedulePreview();
 });
 
 // 保存采购;withShip=true 为「保存并入库」:保存成功且可入库时立即向 Ozon 确认货件
@@ -1972,10 +1972,9 @@ async function savePoLogistics() {
   }
 }
 
-// ── 利润预估与一键调价(2026-09-20,口径参考价格管理单件)──
-// 公式镜像后端 profit-estimator.js(服务端单点维护,前端预览;与 PriceManage.vue 同源同值)。
-// 2026-10-27:价格管理/单件调价默认 OGL 分档费率(后续订单均为 OGL),配送费=固定费+每克×重量。
-const PM_COMMISSION_RATE = 0.16;
+// ── 利润预估与一键调价(2026-09-20;2026-12-14 改为服务端统一预览)──
+// 客户端不再保留佣金/配送/服务费公式:POST /price-manage/preview 返回
+// unit(单件)/line(行)/listing(调整前)/suggested(调整后)/package(整包合计)。
 const PM_TARGET_RATES = [50, 60, 70, 80, 90, 100, 110, 120, 140, 160, 180, 200]; // 目标成本利润率选项(%,与H5对齐)
 const PM_DEFAULT_RATE = 100;                        // 默认选中 100%
 
@@ -1983,7 +1982,7 @@ const PM_DEFAULT_RATE = 100;                        // 默认选中 100%
 const skuPricing = ref({});
 async function loadSkuPricing(items) {
   const skus = [...new Set((items || purchaseForm.items || []).map((it) => it.sku).filter(Boolean))];
-  if (!skus.length) { skuPricing.value = {}; return; }
+  if (!skus.length) { skuPricing.value = {}; schedulePreview(); return; }
   try {
     const list = await getSkusInfo(skus);
     const map = {};
@@ -1992,76 +1991,139 @@ async function loadSkuPricing(items) {
   } catch (e) {
     console.warn('[profit-est] skus-info failed', e);
   }
+  schedulePreview();
 }
 
 // 每行目标率(sku → 50~200,未选默认 100,与H5对齐)
 const poRateChoice = reactive({});
 function poRate(sku) { return poRateChoice[sku] || PM_DEFAULT_RATE; }
 
-// 单件口径配送费(OGL 分档,价值=单件售价;重量缺失返回 null,利润不扣配送)
-function poUnitDelivery(weightG, valueCny) {
-  const w = Number(weightG);
-  if (!(w > 0)) return null;
-  return oglDelivery({ valueCny, weightG: w }) ?? abtDelivery(w);
+// ── 服务端统一预览(唯一公式源)──
+const pricingPreview = ref({ items: [], package: null });
+const previewLoading = ref(false);
+const previewError = ref('');
+let previewSeq = 0;
+let previewTimer = null;
+
+function previewItemsPayload() {
+  return purchaseForm.items.map((it) => {
+    const qty = Number(it.quantity) || 0;
+    const unitCost = qty > 0 ? (Number(it.amount) || 0) / qty : 0;
+    const info = skuPricing.value[it.sku] || null;
+    return {
+      sku: it.sku || undefined,
+      amountCny: Number(it.price) || 0,
+      purchaseCny: unitCost > 0 ? Math.round(unitCost * 100) / 100 : 0,
+      qty,
+      targetRate: poRate(it.sku) / 100,
+      listingPrice: info?.price ?? undefined,
+    };
+  });
 }
 
-// 利润预估行(auto 预览/manual 输入实时联动:it.amount 两模式均同步有效分摊值)
-const profitRows = computed(() => purchaseForm.items.map((it) => {
+async function runPreview() {
+  if (!purchaseForm.items.length) {
+    pricingPreview.value = { items: [], package: null };
+    previewError.value = '';
+    return;
+  }
+  const seq = ++previewSeq;
+  previewLoading.value = true;
+  try {
+    const data = await previewPricing({
+      items: previewItemsPayload(),
+      deliveryMethodName: purchaseRowCtx.value?.deliveryMethod || undefined,
+      tplIntegrationType: purchaseRowCtx.value?.tplIntegrationType || undefined,
+    });
+    if (seq !== previewSeq) return; // 过期响应
+    pricingPreview.value = { items: data.items || [], package: data.package || null };
+    previewError.value = '';
+  } catch (e) {
+    if (seq !== previewSeq) return;
+    pricingPreview.value = { items: [], package: null };
+    previewError.value = e.message || '利润计算暂不可用';
+  } finally {
+    if (seq === previewSeq) previewLoading.value = false;
+  }
+}
+
+function schedulePreview() {
+  if (previewTimer) clearTimeout(previewTimer);
+  previewTimer = setTimeout(runPreview, 300);
+}
+function onPoRateChange(p, event) {
+  poRateChoice[p.sku] = Number(event.target.value);
+  pricingPreview.value = { items: [], package: null }; // 旧建议价在请求期间不可点
+  schedulePreview();
+}
+
+// 利润预估行:全部字段来自服务端预览,前端只做映射
+const profitRows = computed(() => purchaseForm.items.map((it, idx) => {
   const qty = Number(it.quantity) || 0;
   const price = Number(it.price) || 0;    // 单价 CNY
   const alloc = Number(it.amount) || 0;   // 行分摊(auto 预览同步到 amount)
   const info = skuPricing.value[it.sku] || null;
   const unitCost = qty > 0 ? alloc / qty : 0; // 单件采购价(调价成本基准)
-  const unitDelivery = poUnitDelivery(info?.weightG, price);
-  const revenue = price * qty;
-  const commission = revenue * PM_COMMISSION_RATE;
-  const delivery = unitDelivery != null ? unitDelivery * qty : null;
-  const profit = revenue - commission - (delivery || 0) - alloc;
   const rate = poRate(it.sku);
-  // 建议价(单件口径,OGL 分档迭代后向上取整数元,与 price-update 服务端校验同口径)
-  const suggested = unitCost > 0 && unitDelivery != null
-    ? Math.ceil(suggestOglPrice({ purchaseCny: unitCost, weightG: info?.weightG, targetRate: rate / 100, commissionRate: PM_COMMISSION_RATE }))
-    : null;
-  const canAdjust = !!(it.sku && unitCost > 0 && unitDelivery != null && info?.inCache && info?.hasProductId);
-  // 调整对比(单件口径):调整前=当前上架价(listingPrice),调整后=建议价(suggested)
-  const oldPrice = info?.price ?? null;
-  const oldCommission = oldPrice != null ? oldPrice * PM_COMMISSION_RATE : null;
-  const newCommission = suggested != null ? suggested * PM_COMMISSION_RATE : null;
-  const oldProfit = oldPrice != null && unitDelivery != null
-    ? Math.round((oldPrice * (1 - PM_COMMISSION_RATE) - unitDelivery - unitCost) * 100) / 100 : null;
-  const newProfit = suggested != null && unitDelivery != null
-    ? Math.round((suggested * (1 - PM_COMMISSION_RATE) - unitDelivery - unitCost) * 100) / 100 : null;
-  const oldRateC = oldProfit != null && unitCost > 0 ? Math.round((oldProfit / unitCost) * 1000) / 1000 : null;
-  const newRateC = newProfit != null && unitCost > 0 ? Math.round((newProfit / unitCost) * 1000) / 1000 : null;
+  const pv = pricingPreview.value.items?.[idx] || null;
+  const unit = pv?.unit || null;
+  const line = pv?.line || null;
+  const listing = pv?.listing || null;
+  const sug = pv?.suggested || null;
+  const unitDelivery = unit?.delivery ?? null;
+  const canAdjust = !!(it.sku && unitCost > 0 && unit && sug && info?.inCache && info?.hasProductId);
   return {
     itemId: it.itemId, sku: it.sku, offerId: it.offerId, title: it.title, picUrl: it.picUrl, pdpUrl: it.pdpUrl,
-    qty, price, alloc, revenue, commission, delivery, unitCost, rate,
-    profit: Math.round(profit * 100) / 100,
-    profitRateCost: alloc > 0 ? Math.round((profit / alloc) * 10000) / 100 : null,
-    suggested, canAdjust, listingPrice: info?.price ?? null,
+    qty, price, alloc,
+    revenue: line?.revenue ?? price * qty,
+    commission: line?.commission ?? null,
+    delivery: line?.delivery ?? null,
+    unitCost, rate,
+    profit: line?.profit ?? null,
+    profitRateCost: line?.profitRateCost ?? null,
+    suggested: sug?.ceil ?? null,
+    canAdjust, listingPrice: info?.price ?? null,
     // 取整(手动改价模式):只需 SKU 在价格缓存且有 product_id,且当前有现价
     canRoundUp: !!(it.sku && info?.inCache && info?.hasProductId && (info?.price ?? null) != null),
-    unitDelivery, oldCommission, newCommission, oldProfit, newProfit, oldRateC, newRateC,
+    unitDelivery,
+    oldCommission: listing?.commission ?? null,
+    newCommission: sug?.commission ?? null,
+    oldServiceFee: listing?.serviceFee ?? null,
+    newServiceFee: sug?.serviceFee ?? null,
+    oldProfit: listing?.profit ?? null,
+    newProfit: sug?.profit ?? null,
+    oldRateC: listing?.profitRateCost != null ? listing.profitRateCost / 100 : null,
+    newRateC: sug?.profitRateCost != null ? sug.profitRateCost / 100 : null,
     missingWhy: !it.sku ? '订单商品缺 SKU'
       : unitCost <= 0 ? '分摊金额为 0'
-      : unitDelivery == null ? 'SKU 未维护重量(价格管理)'
+      : !pv ? (previewLoading.value ? '利润计算中…' : '利润计算暂不可用')
+      : pv.error === 'missing_purchase' ? '分摊金额为 0'
+      : pv.error === 'missing_amount' ? '缺少售价'
+      : unit?.weightMissing ? 'SKU 未维护重量(价格管理)'
       : !info?.inCache ? '不在价格缓存(先在价格管理同步价格)'
       : !info?.hasProductId ? '商品缺少 product_id'
       : '',
   };
 }));
 
-// 预估合计(有任一行无重量则合计口径标注未扣配送)
+// 预估合计:直接使用服务端整包口径(整包一份配送/电子服务费)
 const profitTotal = computed(() => {
+  const pkg = pricingPreview.value.package;
   const alloc = profitRows.value.reduce((s, p) => s + p.alloc, 0);
-  const profit = profitRows.value.reduce((s, p) => s + p.profit, 0);
   return {
     alloc: Math.round(alloc * 100) / 100,
-    profit: Math.round(profit * 100) / 100,
-    rateC: alloc > 0 ? Math.round((profit / alloc) * 1000) / 10 : null, // 成本利润率%(1位小数)
-    allWeighted: profitRows.value.length > 0 && profitRows.value.every((p) => p.delivery != null),
+    profit: pkg?.profit ?? 0,
+    rateC: pkg?.profitRateCost ?? null,
+    allWeighted: pkg ? !pkg.weightMissing : true,
   };
 });
+
+// 分摊金额/数量变化时重新预览(手动改行金额不会触发 autoPreview)
+watch(
+  () => purchaseForm.items.map((it) => `${it.amount}|${it.quantity}|${it.price}`).join(','),
+  () => { if (purchaseForm.items.length) schedulePreview(); }
+);
+onUnmounted(() => { if (previewTimer) clearTimeout(previewTimer); });
 
 /** 手动指定某笔采购单的采购价格(2026-09-28 v3):回写源订单并打手动标记,
  *  此后该笔的优惠勾选不再重算金额(以手改值为准);分摊仍走 auto 按数量加权。
@@ -2949,7 +3011,7 @@ function deliveryTitle(pkg) {
   const est = pkg.profit?.delivery;
   const parts = [];
   if (real != null) parts.push(`实扣 ${fmtRub(pkg.accrual.deliveryRub)} × 汇率 ${pkg.accrual.rate} = ¥${real}`);
-  if (est != null) parts.push(`估按公式 3.37 + 0.0281 × ${pkg.profit.weightG}g = ¥${est}`);
+  if (est != null) parts.push(`服务端估算${pkg.profit.deliveryGroup ? `(${pkg.profit.deliveryGroup})` : ''} = ¥${est}`);
   if (parts.length) return `国际配送 ${parts.join(' | ')}`;
   if (pkg.profit?.weightMissing) return '无重量数据(妙手未称重 + SKU 未缓存),配送费隐含在 16% 代理佣金预估内';
   return '无应计数据(未妥投或 Ozon 未生成)';
@@ -4083,7 +4145,7 @@ onUnmounted(() => {
               <div class="amt-row sub muted" :title="'销售佣金 ÷ 订单金额 × 100%'"><span class="amt-name">佣金占比</span><span class="amt-val">{{ saleFeePct(pkg) }}</span></div>
               <!-- 国际配送(实际):应计 type 67 -->
               <div class="amt-row sub" :title="deliveryTitle(pkg)"><span class="amt-name">国际配送</span><span class="amt-val" :class="{ muted: pkg.accrual?.delivery == null }">{{ pkg.accrual?.delivery != null ? fmtMoney(pkg.accrual.delivery) : '—' }}</span></div>
-              <!-- 国际配送(估):公式 3.37 + 0.0281 × weight_g 估算 -->
+              <!-- 国际配送(估):服务端按配送方式估算(OGL 分档/非 OGL 线性) -->
               <div class="amt-row sub muted" :title="deliveryTitle(pkg)"><span class="amt-name">国际配送(估)</span><span class="amt-val" :class="{ muted: pkg.profit?.delivery == null }">{{ pkg.profit?.delivery != null ? fmtMoney(pkg.profit.delivery) : '—' }}</span></div>
               <!-- 电子服务费(估,2026-11-16):OGL 电子服务费,货件价值 2%,每件 15~200 卢布 -->
               <div v-if="pkg.profit?.serviceFee != null" class="amt-row sub muted" title="OGL 电子服务费(估):每件货件价值 2%,最低 15 卢布、最高 200 卢布"><span class="amt-name">电子服务费(估)</span><span class="amt-val">{{ fmtMoney(pkg.profit.serviceFee) }}</span></div>
@@ -4538,7 +4600,7 @@ onUnmounted(() => {
                     class="filter-input po-rate-select"
                     :value="p.rate"
                     :disabled="!p.canAdjust"
-                    @change="poRateChoice[p.sku] = Number($event.target.value)"
+                    @change="onPoRateChange(p, $event)"
                   >
                     <option v-for="r in PM_TARGET_RATES" :key="r" :value="r">{{ r }}%</option>
                   </select>
@@ -4577,6 +4639,12 @@ onUnmounted(() => {
                     <td class="cmp-new"></td>
                   </tr>
                   <tr>
+                    <td class="cmp-label">电子服务费</td>
+                    <td class="cmp-old">{{ p.oldServiceFee != null ? p.oldServiceFee.toFixed(2) : '—' }}</td>
+                    <td class="cmp-arrow">→</td>
+                    <td class="cmp-new">{{ p.newServiceFee != null ? p.newServiceFee.toFixed(2) : '—' }}</td>
+                  </tr>
+                  <tr>
                     <td class="cmp-label">利润</td>
                     <td class="cmp-old"><b v-if="p.oldProfit != null" :class="{ 'profit-neg': p.oldProfit < 0 }">{{ p.oldProfit.toFixed(2) }}</b><span v-else class="muted">—</span></td>
                     <td class="cmp-arrow">→</td>
@@ -4594,7 +4662,7 @@ onUnmounted(() => {
             </div>
           </div>
           <div class="profit-total">
-            采购合计 <b>¥{{ profitTotal.alloc.toFixed(2) }}</b> · 预估利润合计 <b :class="{ 'profit-neg': profitTotal.profit < 0 }">¥{{ profitTotal.profit.toFixed(2) }}</b><template v-if="profitTotal.rateC != null"> · 成本利润率 <b :class="{ 'profit-neg': profitTotal.profit < 0 }">{{ profitTotal.rateC.toFixed(1) }}%</b></template><span v-if="!profitTotal.allWeighted" class="muted">(部分行未扣配送)</span>
+            采购合计 <b>¥{{ profitTotal.alloc.toFixed(2) }}</b> · 预估利润合计 <b :class="{ 'profit-neg': profitTotal.profit < 0 }">¥{{ profitTotal.profit.toFixed(2) }}</b><template v-if="profitTotal.rateC != null"> · 成本利润率 <b :class="{ 'profit-neg': profitTotal.profit < 0 }">{{ profitTotal.rateC.toFixed(1) }}%</b></template><span v-if="!profitTotal.allWeighted" class="muted">(部分行未扣配送)</span><span v-if="previewLoading" class="muted"> · 计算中…</span><span v-else-if="previewError" class="muted" :title="previewError"> · 利润计算暂不可用</span>
           </div>
 
           <!-- 最近采购参考(2026-10-28):未采购订单展示同商品(SKU)最近5条历史采购单;2026-11 内容格式对齐采购信息卡(头部+元信息+商品明细) -->

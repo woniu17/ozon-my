@@ -931,7 +931,7 @@ class OrderDetailActivity : ComponentActivity() {
         addTimeRowIf(dInfoList, "退货时间", p.returnAt)
         addTimeRowIf(dInfoList, "采购到货", p.arrivedAt)
         addInfoRow(dInfoList, "重量", p.weightG?.let { "${fmtNum(it)}g" } ?: "—")
-        addInfoRow(dInfoList, "销售佣金", p.accrual?.saleFee?.let { fmtMoney(it) } ?: "—")
+        addInfoRow(dInfoList, "销售佣金", (p.accrual?.saleFee ?: p.profit?.commission)?.let { fmtMoney(it) } ?: "—")
         // OGL 订单额外展示评分组,如「¥43.65 · Budget」
         addInfoRow(dInfoList, "国际配送(估)", buildString {
             append(p.profit?.delivery?.let { fmtMoney(it) } ?: "—")

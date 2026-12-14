@@ -23,6 +23,13 @@ export function setSkuCustoms(sku, body) {
   return request(`/admin/api/price-manage/sku/${encodeURIComponent(sku)}`, { method: 'PUT', body });
 }
 
+// 统一价格/利润预览(唯一公式源:后端 pricing-preview)
+// body: { items:[{sku?,amountCny?,purchaseCny?,qty?,weightG?,targetRate?,listingPrice?}],
+//         deliveryMethodName?, tplIntegrationType? }
+export function previewPricing(body) {
+  return request('/admin/api/price-manage/preview', { method: 'POST', body });
+}
+
 // 单品改价(body: { sku, newPrice, targetRate? };限频/日志/30s 回读复用价格管理链路)
 export function updatePrice(body) {
   return request('/admin/api/price-manage/price-update', { method: 'POST', body });

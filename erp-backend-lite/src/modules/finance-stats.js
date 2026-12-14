@@ -131,7 +131,8 @@ function settledCategory(r) {
 
 const PKG_SELECT = `SELECT p.id, p.operate_status, p.purchase_status, p.delivered_at, p.is_returned,
        p.total_purchase_amount, p.accrual_total, p.accrual_sale_total,
-       o.order_amount, o.store_id, o.posting_number, o.in_process_at`;
+       o.order_amount, o.store_id, o.posting_number, o.in_process_at,
+       o.delivery_method_name, o.tpl_integration_type`;
 
 /** 订单组公共过滤(时间按下单时间 in_process_at,ISO 串直接比较——两测均为 UTC ISO 格式) */
 function appendOrderFilters(where, params, t, storeIds) {
@@ -167,8 +168,22 @@ function calcProfit(r, rate, weightG) {
   if (r.operate_status === 'cancelled' || r.is_returned) {
     return { estimated: false, payout: 0, profit: -purchase };
   }
-  const est = estimateProfit({ amountCny: orderAmount, purchaseCny: purchase, weightG });
-  return { estimated: true, payout: est.escrow, profit: est.profit, commission: est.commission, delivery: est.delivery };
+  const est = estimateProfit({
+    amountCny: orderAmount,
+    purchaseCny: purchase,
+    weightG,
+    deliveryMethodName: r.delivery_method_name,
+    tplIntegrationType: r.tpl_integration_type,
+    rubCnyRate: rate,
+  });
+  return {
+    estimated: true,
+    payout: est.escrow,
+    profit: est.profit,
+    commission: est.commission,
+    delivery: est.delivery,
+    serviceFee: est.serviceFee,
+  };
 }
 
 /** 真实口径应计 CNY 分组(对齐 buildAccrualBreakdown:69/67/其它=合计−69−67,66 并入其它) */
@@ -242,6 +257,7 @@ function aggregateOrderGroup(group, t, storeIds, rate) {
     totalPayout: 0,
     totalCommission: 0, // 预估口径销售佣金合计(仅 estimated 行有值,正数成本)
     totalDelivery: 0, // 预估口径国际配送合计(仅 estimated 行有值,正数成本)
+    totalServiceFee: 0, // 预估口径 OGL 电子服务费合计(2026-12-14)
     estimated: false, // 任一包裹为预估口径则 true
     accrualTypes: [],
     byCategory: group === 'settled' ? { success: 0, cancelled: 0, returned: 0 } : null,
@@ -258,6 +274,7 @@ function aggregateOrderGroup(group, t, storeIds, rate) {
     agg.totalPayout += p.payout;
     agg.totalCommission += p.commission || 0;
     agg.totalDelivery += p.delivery || 0;
+    agg.totalServiceFee += p.serviceFee || 0;
     if (p.estimated) agg.estimated = true;
     if (agg.byCategory) {
       const cat = settledCategory(r);
@@ -294,6 +311,7 @@ function aggregateOrderGroup(group, t, storeIds, rate) {
   }
   agg.totalCommission = round2(agg.totalCommission);
   agg.totalDelivery = round2(agg.totalDelivery);
+  agg.totalServiceFee = round2(agg.totalServiceFee);
   agg.totalOrderAmount = round2(agg.totalOrderAmount);
   agg.totalPurchaseAmount = round2(agg.totalPurchaseAmount);
   agg.totalProfit = round2(agg.totalProfit);

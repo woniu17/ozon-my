@@ -57,6 +57,13 @@ export function getSkusInfo(skus) {
   return request('/admin/api/price-manage/skus-info' + buildQueryStr({ skus: skus.join(',') }));
 }
 
+// 统一价格/利润预览(唯一公式源:后端 pricing-preview → profit-estimator)
+// body: { items:[{sku?,amountCny?,purchaseCny?,qty?,weightG?,targetRate?,listingPrice?}],
+//         deliveryMethodName?, tplIntegrationType? }
+export function previewPricing(body) {
+  return request('/admin/api/price-manage/preview', { method: 'POST', body });
+}
+
 // query string(跳过空值,与 request.js buildQuery 同规则)
 function buildQueryStr(params) {
   if (!params || typeof params !== 'object') return '';

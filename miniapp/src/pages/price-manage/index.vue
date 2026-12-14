@@ -13,6 +13,7 @@
       <text v-if="keyword" class="search-clear" @click="clearSearch">×</text>
     </view>
     <view class="hint">改价按「成本利润率」自动计算建议价(向上取整到整数元),划线价=新价×2</view>
+    <view v-if="previewError" class="hint-warn" :title="previewError">利润计算暂不可用,请重试</view>
 
     <!-- 搜索结果 -->
     <view v-if="rows.length" class="list">
@@ -49,7 +50,7 @@
         <view class="card-actions">
           <button
             class="mini-btn primary"
-            :disabled="updatingSku === row.sku || !canTarget(row)"
+            :disabled="updatingSku === row.sku || !canTarget(row) || suggestedPrice(row) == null"
             @click.stop="applyTargetPrice(row)"
           >{{ updatingSku === row.sku ? '提交中…' : '按目标率改价' }}</button>
           <button
@@ -73,15 +74,12 @@
 <script setup>
 import { ref, reactive } from 'vue';
 import { onLoad, onPullDownRefresh } from '@dcloudio/uni-app';
-import { getPriceList, updatePrice, syncPrices } from '../../api/price-manage.js';
+import { getPriceList, updatePrice, syncPrices, previewPricing } from '../../api/price-manage.js';
 import { fmtMoney } from '../../utils/fmt.js';
 
 const TARGET_RATES = [50, 60, 70, 80, 90, 100, 110, 120, 140, 160, 180, 200];
 const DEFAULT_TARGET_RATE = 100;
 const RATE_LABELS = TARGET_RATES.map((r) => r + '%');
-const COMMISSION_RATE = 0.16;
-const DELIVERY_BASE_CNY = 3.37;
-const DELIVERY_PER_G_CNY = 0.0281;
 
 const keyword = ref('');
 const rows = ref([]);
@@ -90,6 +88,9 @@ const loading = ref(false);
 const searchedOnce = ref(false);
 const updatingSku = ref('');
 const rateChoices = reactive({});
+const previewMap = ref({});     // sku → 服务端预览(suggested/unit)
+const previewError = ref('');
+let previewSeq = 0;
 
 function fmtPrice(n) {
   return n == null ? '—' : fmtMoney(n);
@@ -108,23 +109,33 @@ function selRate(row) {
 function canTarget(row) {
   return Number(row.custom_purchase_price) > 0 && Number(row.weight_g) > 0;
 }
+// 建议价/当前成本利润率全部来自服务端(列表 SQL + /price-manage/preview)
 function suggestedPrice(row) {
-  const rate = selRate(row);
-  const purchase = Number(row.custom_purchase_price);
-  const w = Number(row.weight_g);
-  if (!(purchase > 0) || !(w > 0)) return null;
-  const delivery = DELIVERY_BASE_CNY + DELIVERY_PER_G_CNY * w;
-  return Math.ceil((purchase * (1 + rate / 100) + delivery) / (1 - COMMISSION_RATE));
+  return previewMap.value[row.sku]?.suggested?.ceil ?? null;
 }
 function currentCostRate(row) {
-  const price = Number(row.price);
-  const purchase = Number(row.custom_purchase_price);
-  const w = Number(row.weight_g);
-  if (!(price > 0) || !(purchase > 0)) return null;
-  const commission = price * COMMISSION_RATE;
-  const delivery = w > 0 ? DELIVERY_BASE_CNY + DELIVERY_PER_G_CNY * w : 0;
-  const profit = price - commission - delivery - purchase;
-  return (profit / purchase) * 100;
+  return row.profit_rate_cost ?? null;
+}
+// 批量预览建议价(价格管理默认 OGL)
+async function loadPreview() {
+  const targets = rows.value.filter((r) => Number(r.custom_purchase_price) > 0 && Number(r.weight_g) > 0);
+  if (!targets.length) { previewMap.value = {}; previewError.value = ''; return; }
+  const seq = ++previewSeq;
+  try {
+    const data = await previewPricing({
+      items: targets.map((r) => ({ sku: r.sku, targetRate: selRate(r) / 100, listingPrice: r.price })),
+      tplIntegrationType: 'ozon_outsourced',
+    });
+    if (seq !== previewSeq) return;
+    const map = {};
+    for (const it of data.items || []) if (it.sku && !it.error) map[it.sku] = it;
+    previewMap.value = map;
+    previewError.value = '';
+  } catch (e) {
+    if (seq !== previewSeq) return;
+    previewMap.value = {};
+    previewError.value = e.message || '利润计算暂不可用';
+  }
 }
 function rateClass(v) {
   if (v == null) return '';
@@ -142,6 +153,7 @@ async function doSearch() {
     const data = await getPriceList({ keyword: kw, page: 1, pageSize: 30 });
     rows.value = data?.items || data?.rows || data?.list || [];
     total.value = data?.total ?? rows.value.length;
+    loadPreview();
   } catch (e) {
     /* request.js 已 toast */
   } finally {
@@ -156,6 +168,8 @@ function clearSearch() {
 }
 function onRatePick(row, e) {
   rateChoices[row.sku] = TARGET_RATES[Number(e.detail.value)] ?? DEFAULT_TARGET_RATE;
+  previewMap.value = {}; // 避免旧建议价在请求期间被点击
+  loadPreview();
 }
 
 async function applyTargetPrice(row) {

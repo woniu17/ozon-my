@@ -7,14 +7,13 @@
 // 2026-09-15:商品/采购信息下方公式化展示订单金额+利润计算过程(估/实+销售/成本利润率),
 //            打单后按称重重算利润;打单记录列表可滚动
 // 2026-09-22:任意状态均可人工更正重量(利润随之重估);产品行新增"单价调整"折叠块(口径同订单处理采购弹窗)
-import { ref, reactive, computed, onMounted, nextTick } from 'vue';
+import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import {
-  getOrderList, scanShipSubmit, correctShipWeight, getScanShipRecords, fetchPackageLabel, markPrinted, shipPackage,
+  getOrderList, getOrderDetail, scanShipSubmit, correctShipWeight, getScanShipRecords, fetchPackageLabel, markPrinted, shipPackage,
 } from '../api/order-process.js';
 import { pickLabelPrinter, printLabelImage, getAllPrinters, parsePrinter, encodePrinter } from '../api/print-agent.js';
-import { getSkusInfo, setSkuCustoms, updatePrice } from '../api/price-manage.js';
-import { oglDelivery, abtDelivery, estimateDelivery, suggestOglPrice } from '../utils/ogl-freight.js';
+import { getSkusInfo, setSkuCustoms, updatePrice, previewPricing } from '../api/price-manage.js';
 import { useToast } from '../components/useToast.js';
 import { useConfirmStore } from '../stores/confirm.js';
 
@@ -57,7 +56,6 @@ const correct = reactive({ pkgId: 0, value: '', err: '', saving: false });
 
 // ── 单价调整(2026-09-22,口径同 OrderProcess 采购弹窗;调整该 SKU 上架价,只影响后续新订单)──
 // 2026-10-27:单件调价默认 OGL 分档费率(与价格管理一致),配送费=固定费+每克×重量
-const PM_COMMISSION_RATE = 0.16;   // 预估佣金率(对齐后端 computeProfit)
 const PM_TARGET_RATES = [50, 60, 70, 80, 90, 100, 110, 120, 140, 160, 180, 200]; // 目标成本利润率选项(%,与H5对齐)
 const PM_DEFAULT_RATE = 100;        // 默认选中 100%
 const skuPricing = ref({});          // sku → 价格管理 skus-info 行(现价/weightG/inCache/hasProductId)
@@ -169,39 +167,29 @@ function profitEstimated(pkg) {
   return pkg.profit ? pkg.profit.estimated !== false : true;
 }
 
-// 打单/更正重量后,按新重量本地重算利润(预估口径,公式与后端 computeProfit 一致)
-// 真实应计口径(estimated=false)/已取消/已退货的利润不随重量变化,不重算
-const EST_COMMISSION_RATE = 0.16;   // 预估佣金率(对齐后端 DEFAULT_COMMISSION_RATE)
-function recomputeProfitByWeight(pkg, g) {
-  const p = pkg.profit;
-  if (!p || p.estimated === false || p.cancelled || p.returned) return;
-  const orderAmount = Number(pkg.orderAmount) || 0;
-  const purchase = Number(pkg.totalPurchaseAmount) || 0;
-  const round2 = (n) => Math.round(n * 100) / 100;
-  const commission = round2(orderAmount * EST_COMMISSION_RATE);
-  // 按配送方式分流(OGL 分档 / ABT 线性),与后端 estimateDeliveryCny 一致
-  const delivery = round2(estimateDelivery({
-    valueCny: orderAmount,
-    weightG: g,
-    deliveryMethodName: pkg.deliveryMethod,
-    tplIntegrationType: pkg.tplIntegrationType,
-  }));
-  const escrow = round2(orderAmount - commission - delivery);
-  const profit = round2(escrow - purchase);
-  p.commission = commission;
-  p.delivery = delivery;
-  p.escrow = escrow;
-  p.profit = profit;
-  p.profitRateCost = purchase > 0 ? Math.round((profit / purchase) * 10000) / 100 : null;
-  p.profitRateSale = orderAmount > 0 ? Math.round((profit / orderAmount) * 10000) / 100 : null;
-  p.estimated = true;
-  p.weightG = g;
-  p.weightSource = 'ship';
-  delete p.weightMissing;
+// 打单/更正重量后,从服务端重新拉取该包裹利润(2026-12-14:不再本地重算,避免漏服务费)
+async function refreshPkgProfit(pkg) {
+  try {
+    const detail = await getOrderDetail(pkg.id);
+    const fresh = detail?.package || null;
+    if (fresh?.profit) {
+      pkg.profit = fresh.profit;
+      pkg.weightG = fresh.weightG;
+      pkg.weightSource = fresh.weightSource;
+      pkg.orderAmount = fresh.orderAmount ?? pkg.orderAmount;
+      pkg.totalPurchaseAmount = fresh.totalPurchaseAmount ?? pkg.totalPurchaseAmount;
+    }
+  } catch (e) {
+    console.warn('[scan-ship] refresh detail failed', e);
+  }
+  // 单价调整的建议价依赖最新重量 → 刷新全部结果行的定价信息与预览
+  // (不能只传当前包裹 SKU,否则会把其他结果卡的定价信息清空)
+  const skus = [...new Set(results.value.flatMap((p) => (p.items || []).map((it) => it.sku)).filter(Boolean))];
+  if (skus.length) await loadSkuPricing(skus);
 }
 
 // 利润计算过程(公式化展示,口径对齐后端 computeProfit):
-//   预估口径:利润(估) = 订单金额 − 佣金(订单×16%) − 国际配送(3.37+0.0281×g) − 采购
+//   预估口径:利润(估) = 订单金额 − 佣金(订单×16%) − 国际配送 − 电子服务费 − 采购
 //   真实口径:利润(实) = 打款(应计净额) − 采购
 //   已取消/已退货:利润 = −采购(无销售收入/货款全额扣回)
 function profitCalc(pkg) {
@@ -234,7 +222,7 @@ function profitCalc(pkg) {
   if (p.delivery != null) {
     return {
       estimated: true,
-      main: `利润(估) = 订单 ${n2(orderAmount)} − 佣金 ${n2(p.commission)}(订单×16%) − 国际配送 ${n2(p.delivery)}(3.37+0.0281×${Math.floor(p.weightG ?? 0)}g)${feeText} − 采购 ${n2(purchase)} = ${fmtMoney(p.profit)}`,
+      main: `利润(估) = 订单 ${n2(orderAmount)} − 佣金 ${n2(p.commission)}(订单×16%) − 国际配送 ${n2(p.delivery)}${p.deliveryGroup ? `(${p.deliveryGroup})` : ''}${feeText} − 采购 ${n2(purchase)} = ${fmtMoney(p.profit)}`,
       rates: `${saleRate} · ${costRate}`,
     };
   }
@@ -635,8 +623,8 @@ async function onSubmitShip(pkg) {
     pkg.operateStatus = 'wait_dispatch';
     pkg.weightG = g;
     pkg.weightSource = 'ship';
-    // 打单后按称重重量重算利润(预估口径,国际配送费随重量变化)
-    recomputeProfitByWeight(pkg, g);
+    // 打单后从服务端刷新利润(含电子服务费)
+    await refreshPkgProfit(pkg);
     retryPkgIds.value.delete(pkg.id);
     refreshRecords();
     focusScan();
@@ -685,7 +673,7 @@ async function onRetryPrint(pkg) {
     if (savedG != null) {
       pkg.weightG = savedG;
       pkg.weightSource = 'ship';
-      recomputeProfitByWeight(pkg, savedG);
+      await refreshPkgProfit(pkg);
       delete retryWeights[pkg.id];
     }
     retryPkgIds.value.delete(pkg.id);
@@ -745,8 +733,8 @@ async function onSubmitCorrect(pkg) {
     await correctShipWeight(pkg.id, g);
     pkg.weightG = g;
     pkg.weightSource = 'ship';
-    // 更正重量后本地重算利润(预估口径,国际配送费随重量变化)
-    recomputeProfitByWeight(pkg, g);
+    // 更正重量后从服务端刷新利润(含电子服务费)
+    await refreshPkgProfit(pkg);
     banner.type = 'ok';
     banner.text = `✓ ${pkg.postingNumber} 重量已更正为 ${g}g`;
     correct.pkgId = 0;
@@ -771,7 +759,71 @@ async function loadSkuPricing(skus) {
   } catch (e) {
     console.warn('[scan-ship] skus-info failed', e);
   }
+  loadPricingPreview();
 }
+
+// ── 服务端统一预览(单价调整对比)──
+// key = `${pkg.id}:${itemIndex}`;一次批量请求覆盖所有搜索结果,逐行可覆盖配送方式。
+const pricingPreview = ref({});
+let previewSeq = 0;
+let previewTimer = null;
+
+async function loadPricingPreview() {
+  const entries = [];
+  for (const pkg of results.value) {
+    (pkg.items || []).forEach((it, idx) => {
+      const qty = Number(it.quantity) || 0;
+      const unitCost = qty > 0 ? (Number(it.purchaseAmount) || 0) / qty : 0;
+      const info = skuPricing.value[it.sku] || null;
+      const w = pkgUnitWeightG(pkg) ?? info?.weightG;
+      entries.push({
+        key: `${pkg.id}:${idx}`,
+        body: {
+          sku: it.sku || undefined,
+          amountCny: Number(it.price) || 0,
+          purchaseCny: unitCost > 0 ? Math.round(unitCost * 100) / 100 : 0,
+          qty,
+          weightG: w > 0 ? Math.round(w * 100) / 100 : undefined,
+          targetRate: (poRateChoice[it.sku] || PM_DEFAULT_RATE) / 100,
+          listingPrice: info?.price ?? undefined,
+          deliveryMethodName: pkg.deliveryMethod || undefined,
+          tplIntegrationType: pkg.tplIntegrationType || undefined,
+        },
+      });
+    });
+  }
+  if (!entries.length) { pricingPreview.value = {}; return; }
+  const seq = ++previewSeq;
+  try {
+    const data = await previewPricing({ items: entries.map((e) => e.body) });
+    if (seq !== previewSeq) return;
+    const map = {};
+    entries.forEach((e, i) => { map[e.key] = data.items?.[i] ?? null; });
+    pricingPreview.value = map;
+  } catch (e) {
+    if (seq !== previewSeq) return;
+    pricingPreview.value = {};
+    console.warn('[scan-ship] preview failed', e);
+  }
+}
+
+function schedulePricingPreview() {
+  if (previewTimer) clearTimeout(previewTimer);
+  previewTimer = setTimeout(loadPricingPreview, 300);
+}
+
+function onSkuRateChange(it, event) {
+  poRateChoice[it.sku] = Number(event.target.value);
+  pricingPreview.value = {}; // 旧建议价在请求期间不可点
+  schedulePricingPreview();
+}
+
+// 重量输入变化 → 建议价需按新均重重算(防抖)
+watch(
+  () => JSON.stringify(weightValues),
+  () => { if (results.value.length) schedulePricingPreview(); }
+);
+onUnmounted(() => { if (previewTimer) clearTimeout(previewTimer); });
 // 当前包裹的单件均重(实物称重总量 ÷ 包裹内商品总数):
 //   - 待发运:优先取重量输入框的录入值(实时预览),未录入回退已保存重量;
 //   - 已交运及之后:以保存的打单重量为准(录入值已失效,更正重量后自动联动);
@@ -787,51 +839,48 @@ function pkgUnitWeightG(pkg) {
   if (!(totalG > 0)) return null;
   return totalG / totalQty;
 }
-// 调价对比行(单件口径,公式与 OrderProcess 采购弹窗 profitRows 一致)
+// 调价对比行:全部字段来自服务端预览(unit/listing/suggested),前端只做映射
 // unitCost = 行级采购分摊合计(items.purchaseAmount,后端从关联 link 重算维护) / 行数量
 // 重量优先用本包裹实物称重(录入/已保存,按件均摊),未称重回退 SKU 维护重量(价格管理)
-function skuAdjustRow(pkg, it) {
+function skuAdjustRow(pkg, it, idx) {
   const qty = Number(it.quantity) || 0;
   const unitCost = qty > 0 ? (Number(it.purchaseAmount) || 0) / qty : 0;
   const info = skuPricing.value[it.sku] || null;
-  const w = pkgUnitWeightG(pkg) ?? info?.weightG;
-  const listingPrice = info?.price ?? null;
-  // 现价口径配送费(OGL 分档,价值=当前上架价;无现价回退 ABT)
-  const unitDelivery = w > 0 ? (oglDelivery({ valueCny: listingPrice, weightG: w }) ?? abtDelivery(w)) : null;
   const rate = poRateChoice[it.sku] || PM_DEFAULT_RATE;
-  // 建议价(单件口径,OGL 分档迭代后向上取整数元,与 price-update 服务端校验同口径)
-  const suggested = unitCost > 0 && w > 0
-    ? Math.ceil(suggestOglPrice({ purchaseCny: unitCost, weightG: w, targetRate: rate / 100, commissionRate: PM_COMMISSION_RATE }))
-    : null;
-  const canAdjust = !!(it.sku && unitCost > 0 && unitDelivery != null && info?.inCache && info?.hasProductId);
-  const oldCommission = listingPrice != null ? listingPrice * PM_COMMISSION_RATE : null;
-  const newCommission = suggested != null ? suggested * PM_COMMISSION_RATE : null;
-  // 调整后配送费按建议价重新落档(新旧价可能跨价值档)
-  const newUnitDelivery = suggested != null && w > 0
-    ? (oglDelivery({ valueCny: suggested, weightG: w }) ?? abtDelivery(w))
-    : null;
-  const oldProfit = listingPrice != null && unitDelivery != null
-    ? Math.round((listingPrice * (1 - PM_COMMISSION_RATE) - unitDelivery - unitCost) * 100) / 100 : null;
-  const newProfit = suggested != null && newUnitDelivery != null
-    ? Math.round((suggested * (1 - PM_COMMISSION_RATE) - newUnitDelivery - unitCost) * 100) / 100 : null;
-  const oldRateC = oldProfit != null && unitCost > 0 ? Math.round((oldProfit / unitCost) * 1000) / 1000 : null;
-  const newRateC = newProfit != null && unitCost > 0 ? Math.round((newProfit / unitCost) * 1000) / 1000 : null;
+  const pv = pricingPreview.value[`${pkg.id}:${idx}`] || null;
+  const unit = pv?.unit || null;
+  const listing = pv?.listing || null;
+  const sug = pv?.suggested || null;
+  const unitDelivery = unit?.delivery ?? null;
+  const canAdjust = !!(it.sku && unitCost > 0 && unit && sug && info?.inCache && info?.hasProductId);
   return {
-    rate, unitCost, unitDelivery, suggested, canAdjust, listingPrice,
+    rate, unitCost, unitDelivery,
+    suggested: sug?.ceil ?? null,
+    canAdjust,
+    listingPrice: info?.price ?? null,
     // 取整(手动改价模式):只需 SKU 在价格缓存且有 product_id,且当前有现价
     canRoundUp: !!(it.sku && info?.inCache && info?.hasProductId && (info?.price ?? null) != null),
-    oldCommission, newCommission, oldProfit, newProfit, oldRateC, newRateC,
+    oldCommission: listing?.commission ?? null,
+    newCommission: sug?.commission ?? null,
+    oldServiceFee: listing?.serviceFee ?? null,
+    newServiceFee: sug?.serviceFee ?? null,
+    oldProfit: listing?.profit ?? null,
+    newProfit: sug?.profit ?? null,
+    oldRateC: listing?.profitRateCost != null ? listing.profitRateCost / 100 : null,
+    newRateC: sug?.profitRateCost != null ? sug.profitRateCost / 100 : null,
     missingWhy: !it.sku ? '订单商品缺 SKU'
       : unitCost <= 0 ? '行级采购分摊为 0(未采购或包裹级关联)'
-      : unitDelivery == null ? 'SKU 未维护重量(价格管理)'
+      : !pv ? '利润计算中…'
+      : pv.error === 'missing_purchase' ? '行级采购分摊为 0'
+      : unit?.weightMissing ? 'SKU 未维护重量(价格管理)'
       : !info?.inCache ? '不在价格缓存(先在价格管理同步价格)'
       : !info?.hasProductId ? '商品缺少 product_id'
       : '',
   };
 }
 // 一键调价:先同步成本基准(本单分摊单价)再走价格管理改价(服务端按基准复算校验)
-async function adjustSkuPrice(pkg, it) {
-  const r = skuAdjustRow(pkg, it);
+async function adjustSkuPrice(pkg, it, idx) {
+  const r = skuAdjustRow(pkg, it, idx);
   if (adjustingSku.value || r.suggested == null || !r.canAdjust) return;
   const okc = await confirmStore.ask({
     message: `调整 SKU ${it.sku} 的上架价格?\n现价 ${r.listingPrice != null ? '¥' + r.listingPrice : '无'} → 新价 ¥${r.suggested}(目标成本利润率 ${r.rate}%,划线价将设为 ¥${r.suggested * 2})\n将同步更新该 SKU 成本基准:采购价 ¥${Math.round(r.unitCost * 100) / 100}\n只影响后续新订单,已下单包裹价格不变`,
@@ -845,7 +894,7 @@ async function adjustSkuPrice(pkg, it) {
     // 2) 目标率改价(限频/日志/30s 回读均复用价格管理链路)
     await updatePrice({ sku: String(it.sku), newPrice: r.suggested, targetRate: r.rate / 100 });
     show('改价已提交,30秒后自动回读校准', 'success');
-    await loadSkuPricing([it.sku]); // 刷新现价显示
+    await loadSkuPricing([...new Set(results.value.flatMap((p) => (p.items || []).map((x) => x.sku)).filter(Boolean))]); // 刷新现价显示
   } catch (err) {
     show(err.message || '调价失败', 'error');
   } finally {
@@ -854,8 +903,8 @@ async function adjustSkuPrice(pkg, it) {
 }
 
 // 取整:将当前上架价向上取整到整数元(手动改价模式,不传 targetRate 即走手动链路)
-async function roundUpPrice(pkg, it) {
-  const r = skuAdjustRow(pkg, it);
+async function roundUpPrice(pkg, it, idx) {
+  const r = skuAdjustRow(pkg, it, idx);
   if (adjustingSku.value || !r.canRoundUp || r.listingPrice == null) return;
   const rounded = Math.ceil(r.listingPrice);
   if (rounded === r.listingPrice) {
@@ -871,7 +920,7 @@ async function roundUpPrice(pkg, it) {
   try {
     await updatePrice({ sku: String(it.sku), newPrice: rounded });
     show('取整已提交,30秒后自动回读校准', 'success');
-    await loadSkuPricing([it.sku]); // 刷新现价显示
+    await loadSkuPricing([...new Set(results.value.flatMap((p) => (p.items || []).map((x) => x.sku)).filter(Boolean))]); // 刷新现价显示
   } catch (err) {
     show(err.message || '取整失败', 'error');
   } finally {
@@ -1157,22 +1206,22 @@ function onPrinterChange() {
                       <select
                         class="filter-input po-rate-select"
                         :value="poRateChoice[it.sku] || PM_DEFAULT_RATE"
-                        :disabled="!skuAdjustRow(pkg, it).canAdjust"
-                        @change="poRateChoice[it.sku] = Number($event.target.value)"
+                        :disabled="!skuAdjustRow(pkg, it, i).canAdjust"
+                        @change="onSkuRateChange(it, $event)"
                       >
                         <option v-for="r in PM_TARGET_RATES" :key="r" :value="r">{{ r }}%</option>
                       </select>
                       <button
                         class="btn btn-ghost btn-sm"
-                        :disabled="!skuAdjustRow(pkg, it).canAdjust || adjustingSku === it.sku"
-                        :title="skuAdjustRow(pkg, it).canAdjust ? `按 ${poRateChoice[it.sku] || PM_DEFAULT_RATE}% 成本利润率调整该 SKU 上架价` : skuAdjustRow(pkg, it).missingWhy"
-                        @click.stop="adjustSkuPrice(pkg, it)"
+                        :disabled="!skuAdjustRow(pkg, it, i).canAdjust || adjustingSku === it.sku"
+                        :title="skuAdjustRow(pkg, it, i).canAdjust ? `按 ${poRateChoice[it.sku] || PM_DEFAULT_RATE}% 成本利润率调整该 SKU 上架价` : skuAdjustRow(pkg, it, i).missingWhy"
+                        @click.stop="adjustSkuPrice(pkg, it, i)"
                       >{{ adjustingSku === it.sku ? '调价中…' : '调价' }}</button>
                       <button
                         class="btn btn-ghost btn-sm"
-                        :disabled="!skuAdjustRow(pkg, it).canRoundUp || adjustingSku === it.sku"
-                        :title="skuAdjustRow(pkg, it).canRoundUp ? `将当前上架价 ¥${skuAdjustRow(pkg, it).listingPrice.toFixed(2)} 向上取整到整数元` : '该 SKU 不在价格缓存或缺少 product_id'"
-                        @click.stop="roundUpPrice(pkg, it)"
+                        :disabled="!skuAdjustRow(pkg, it, i).canRoundUp || adjustingSku === it.sku"
+                        :title="skuAdjustRow(pkg, it, i).canRoundUp ? `将当前上架价 ¥${skuAdjustRow(pkg, it, i).listingPrice.toFixed(2)} 向上取整到整数元` : '该 SKU 不在价格缓存或缺少 product_id'"
+                        @click.stop="roundUpPrice(pkg, it, i)"
                       >取整</button>
                     </template>
                   </div>
@@ -1180,37 +1229,43 @@ function onPrinterChange() {
                     <tbody>
                       <tr>
                         <td class="cmp-label">销售单价</td>
-                        <td class="cmp-old">{{ skuAdjustRow(pkg, it).listingPrice != null ? skuAdjustRow(pkg, it).listingPrice.toFixed(2) : '—' }}</td>
+                        <td class="cmp-old">{{ skuAdjustRow(pkg, it, i).listingPrice != null ? skuAdjustRow(pkg, it, i).listingPrice.toFixed(2) : '—' }}</td>
                         <td class="cmp-arrow">→</td>
-                        <td class="cmp-new"><b v-if="skuAdjustRow(pkg, it).suggested != null">{{ skuAdjustRow(pkg, it).suggested.toFixed(2) }}</b><span v-else class="muted">—</span></td>
+                        <td class="cmp-new"><b v-if="skuAdjustRow(pkg, it, i).suggested != null">{{ skuAdjustRow(pkg, it, i).suggested.toFixed(2) }}</b><span v-else class="muted">—</span></td>
                       </tr>
                       <tr>
                         <td class="cmp-label">ozon佣金</td>
-                        <td class="cmp-old">{{ skuAdjustRow(pkg, it).oldCommission != null ? skuAdjustRow(pkg, it).oldCommission.toFixed(2) : '—' }}</td>
+                        <td class="cmp-old">{{ skuAdjustRow(pkg, it, i).oldCommission != null ? skuAdjustRow(pkg, it, i).oldCommission.toFixed(2) : '—' }}</td>
                         <td class="cmp-arrow">→</td>
-                        <td class="cmp-new">{{ skuAdjustRow(pkg, it).newCommission != null ? skuAdjustRow(pkg, it).newCommission.toFixed(2) : '—' }}</td>
+                        <td class="cmp-new">{{ skuAdjustRow(pkg, it, i).newCommission != null ? skuAdjustRow(pkg, it, i).newCommission.toFixed(2) : '—' }}</td>
                       </tr>
                       <tr>
-                        <td class="cmp-label">国际物流费<span v-if="skuAdjustRow(pkg, it).unitDelivery == null" class="muted">(未维护重量,未扣)</span></td>
-                        <td class="cmp-old">{{ skuAdjustRow(pkg, it).unitDelivery != null ? skuAdjustRow(pkg, it).unitDelivery.toFixed(2) : '—' }}</td>
+                        <td class="cmp-label">国际物流费<span v-if="skuAdjustRow(pkg, it, i).unitDelivery == null" class="muted">(未维护重量,未扣)</span></td>
+                        <td class="cmp-old">{{ skuAdjustRow(pkg, it, i).unitDelivery != null ? skuAdjustRow(pkg, it, i).unitDelivery.toFixed(2) : '—' }}</td>
                         <td class="cmp-arrow"></td>
                         <td class="cmp-new"></td>
                       </tr>
                       <tr>
-                        <td class="cmp-label">利润</td>
-                        <td class="cmp-old"><b v-if="skuAdjustRow(pkg, it).oldProfit != null" :class="{ 'profit-neg': skuAdjustRow(pkg, it).oldProfit < 0 }">{{ skuAdjustRow(pkg, it).oldProfit.toFixed(2) }}</b><span v-else class="muted">—</span></td>
+                        <td class="cmp-label">电子服务费</td>
+                        <td class="cmp-old">{{ skuAdjustRow(pkg, it, i).oldServiceFee != null ? skuAdjustRow(pkg, it, i).oldServiceFee.toFixed(2) : '—' }}</td>
                         <td class="cmp-arrow">→</td>
-                        <td class="cmp-new"><b v-if="skuAdjustRow(pkg, it).newProfit != null" :class="{ 'profit-neg': skuAdjustRow(pkg, it).newProfit < 0 }">{{ skuAdjustRow(pkg, it).newProfit.toFixed(2) }}</b><span v-else class="muted">—</span></td>
+                        <td class="cmp-new">{{ skuAdjustRow(pkg, it, i).newServiceFee != null ? skuAdjustRow(pkg, it, i).newServiceFee.toFixed(2) : '—' }}</td>
+                      </tr>
+                      <tr>
+                        <td class="cmp-label">利润</td>
+                        <td class="cmp-old"><b v-if="skuAdjustRow(pkg, it, i).oldProfit != null" :class="{ 'profit-neg': skuAdjustRow(pkg, it, i).oldProfit < 0 }">{{ skuAdjustRow(pkg, it, i).oldProfit.toFixed(2) }}</b><span v-else class="muted">—</span></td>
+                        <td class="cmp-arrow">→</td>
+                        <td class="cmp-new"><b v-if="skuAdjustRow(pkg, it, i).newProfit != null" :class="{ 'profit-neg': skuAdjustRow(pkg, it, i).newProfit < 0 }">{{ skuAdjustRow(pkg, it, i).newProfit.toFixed(2) }}</b><span v-else class="muted">—</span></td>
                       </tr>
                       <tr>
                         <td class="cmp-label">成本利润率</td>
-                        <td class="cmp-old"><span v-if="skuAdjustRow(pkg, it).oldRateC != null" :class="{ 'profit-neg': skuAdjustRow(pkg, it).oldProfit < 0 }">{{ (skuAdjustRow(pkg, it).oldRateC * 100).toFixed(1) }}%</span><span v-else class="muted">—</span></td>
+                        <td class="cmp-old"><span v-if="skuAdjustRow(pkg, it, i).oldRateC != null" :class="{ 'profit-neg': skuAdjustRow(pkg, it, i).oldProfit < 0 }">{{ (skuAdjustRow(pkg, it, i).oldRateC * 100).toFixed(1) }}%</span><span v-else class="muted">—</span></td>
                         <td class="cmp-arrow">→</td>
-                        <td class="cmp-new"><span v-if="skuAdjustRow(pkg, it).newRateC != null" :class="{ 'profit-neg': skuAdjustRow(pkg, it).newProfit < 0 }">{{ (skuAdjustRow(pkg, it).newRateC * 100).toFixed(1) }}%</span><span v-else class="muted">—</span></td>
+                        <td class="cmp-new"><span v-if="skuAdjustRow(pkg, it, i).newRateC != null" :class="{ 'profit-neg': skuAdjustRow(pkg, it, i).newProfit < 0 }">{{ (skuAdjustRow(pkg, it, i).newRateC * 100).toFixed(1) }}%</span><span v-else class="muted">—</span></td>
                       </tr>
                     </tbody>
                   </table>
-                  <div v-if="poCmpExpanded[pkg.id + ':' + it.sku] !== false && skuAdjustRow(pkg, it).missingWhy" class="po-why">{{ skuAdjustRow(pkg, it).missingWhy }}</div>
+                  <div v-if="poCmpExpanded[pkg.id + ':' + it.sku] !== false && skuAdjustRow(pkg, it, i).missingWhy" class="po-why">{{ skuAdjustRow(pkg, it, i).missingWhy }}</div>
                 </div>
                 </template>
                 <div v-if="!pkg.items?.length" class="muted">—</div>

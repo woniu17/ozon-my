@@ -3,24 +3,21 @@
 // 设计文档: docs/价格管理-概要设计.md
 // 数据流:手动同步 Ozon 价格(本地 product_id 映射 + v5 批量并发)→ 缓存;维护采购价/重量(product_data_cache)
 //        → 服务端按共享公式算利润/利润率 → 目标成本利润率反推建议价 → 单品改价(限频/日志/30s回读)
-// 公式口径与订单处理页一致(profit-estimator.js 单点维护):佣金16% + 配送 3.37+0.0281×重量,全 CNY
-import { ref, computed, onMounted } from 'vue';
+// 口径唯一来源:后端 profit-estimator.js + pricing-preview.js(2026-12-14);
+// 页面只渲染列表 SQL 字段与 /price-manage/preview 结果,不再保留本地佣金/配送/服务费公式。
+import { ref, onMounted } from 'vue';
 import {
-  syncPrices, getPriceStores, getPriceList, getPriceSummary,
+  syncPrices, getPriceStores, getPriceList, getPriceSummary, previewPricing,
   setSkuCustoms, getSkuOrders, getSkuPriceWatch, enqueueSkuPriceWatch, getSkuPriceWatchTasks, updatePrice,
 } from '../api/price-manage.js';
 import { getStores } from '../api/stores.js';
 import { useToast } from '../components/useToast.js';
 import { useConfirmStore } from '../stores/confirm.js';
 import AppPager from '../components/AppPager.vue';
-import { oglDelivery, abtDelivery, suggestOglPrice } from '../utils/ogl-freight.js';
 
 const { show } = useToast();
 const confirmStore = useConfirmStore();
 
-// 与后端 profit-estimator.js 同款常量(前端仅做建议价预览,服务端改价时二次校验)
-// 2026-10-27:价格管理默认 OGL 分档费率(后续订单均为 OGL),配送费=固定费+每克×重量
-const COMMISSION_RATE = 0.16;
 const TARGET_RATES = [50, 60, 70, 80, 90, 100, 110, 120, 140, 160, 180, 200]; // 按成本利润率定价选项(%,与H5对齐)
 const DEFAULT_TARGET_RATE = 100;             // 默认选中 100%
 
@@ -77,6 +74,9 @@ const pwLoading = ref({});         // 展开时加载快照中
 const pwTaskStates = ref({});      // sku → 采集任务状态 { status, error_reason }
 const pwPollTimer = ref(null);     // 采集任务轮询定时器
 const rateChoice = ref({});        // sku → 目标成本利润率(50~200,未选默认100,与H5对齐)
+const previewMap = ref({});        // sku → 服务端预览结果(unit/listing/suggested)
+const previewError = ref('');
+let previewSeq = 0;                // 丢弃过期响应的请求序号
 const updatingSku = ref('');
 const storeNameMap = ref({});                                     // 店铺 id → 名称
 const storeName = (storeId) => storeNameMap.value[storeId] || storeId || '—';
@@ -123,10 +123,43 @@ async function loadList() {
     });
     rows.value = data.items || [];
     pager.value.total = data.total || 0;
+    loadPreview();
   } catch (e) {
     show(e.message || '列表加载失败', 'error');
   } finally {
     loading.value = false;
+  }
+}
+
+// 批量预览建议价/调整后利润(价格管理默认 OGL;服务端统一公式)
+async function loadPreview() {
+  const targets = rows.value.filter((r) => Number(r.custom_purchase_price) > 0 && Number(r.weight_g) > 0);
+  if (!targets.length) {
+    previewMap.value = {};
+    previewError.value = '';
+    return;
+  }
+  const seq = ++previewSeq;
+  try {
+    const data = await previewPricing({
+      items: targets.map((r) => ({
+        sku: r.sku,
+        targetRate: selRate(r) / 100,
+        listingPrice: r.price,
+      })),
+      tplIntegrationType: 'ozon_outsourced',
+    });
+    if (seq !== previewSeq) return; // 过期响应
+    const map = {};
+    for (const it of data.items || []) {
+      if (it.sku && !it.error) map[it.sku] = it;
+    }
+    previewMap.value = map;
+    previewError.value = '';
+  } catch (e) {
+    if (seq !== previewSeq) return;
+    previewMap.value = {};
+    previewError.value = e.message || '利润计算暂不可用';
   }
 }
 
@@ -347,49 +380,38 @@ function selRate(row) {
 }
 
 function suggestedPrice(row) {
-  const rate = selRate(row);
-  const purchase = Number(row.custom_purchase_price);
-  const w = Number(row.weight_g);
-  if (!(purchase > 0) || !(w > 0)) return null;
-  // OGL 分档迭代求解(价值档取决于建议价本身;展示与提交同口径,后端校验同步取整)
-  const s = suggestOglPrice({ purchaseCny: purchase, weightG: w, targetRate: rate / 100, commissionRate: COMMISSION_RATE });
-  return s != null ? Math.ceil(s) : null;
+  // 建议价只来自服务端(含电子服务费与 OGL 迭代取整)
+  return previewMap.value[row.sku]?.suggested?.ceil ?? null;
 }
 
-// 当前利润明细:与后端 listPriceProducts PROFIT 口径完全一致
-// 利润 = 售价×(1−佣金率) − 国际物流费(无重量按0,回退打包口径) − 采购价
+// 当前利润明细:直接映射列表 SQL 字段(与 backend PROFIT 表达式同源)
 function currentBreakdown(row) {
   const price = row.price != null ? Number(row.price) : null;
   const purchase = row.custom_purchase_price != null ? Number(row.custom_purchase_price) : null;
-  if (price == null || purchase == null) return null;
-  const w = row.weight_g != null ? Number(row.weight_g) : null;
-  const commission = Math.round(price * COMMISSION_RATE * 100) / 100;
-  // OGL 分档(价值=当前售价);无重量按 0(回退打包口径)
-  const delivery = w != null ? Math.round((oglDelivery({ valueCny: price, weightG: w }) ?? abtDelivery(w)) * 100) / 100 : 0;
-  const profit = Math.round((price - commission - delivery - purchase) * 100) / 100;
+  if (!(price > 0) || !(purchase > 0)) return null;
   return {
-    price, commission, delivery, profit,
-    saleRate: price > 0 ? Math.round((profit / price) * 10000) / 100 : null,
-    costRate: purchase > 0 ? Math.round((profit / purchase) * 10000) / 100 : null,
+    price,
+    commission: Number(row.commission_cny) || 0,
+    delivery: row.delivery_cny != null ? Number(row.delivery_cny) : 0,
+    serviceFee: Number(row.service_fee_cny) || 0,
+    profit: Number(row.profit_cny) || 0,
+    saleRate: row.profit_rate_sale,
+    costRate: row.profit_rate_cost,
   };
 }
 
-// 调整利润明细:按选中目标率定价(建议价向上取整)后的真实口径
-// 取整后利润 = 建议价 − 佣金 − 配送 − 采购(略高于 采购×r)
-// rate 均为百分数刻度(与后端 profit_rate_* 一致,fmtRate 直接展示)
+// 调整利润明细:服务端按建议价(取整后)重算的结果
 function adjustedProfit(row) {
-  const price = suggestedPrice(row);
-  if (price == null) return null;
-  const purchase = Number(row.custom_purchase_price);
-  const w = Number(row.weight_g);
-  const commission = Math.round(price * COMMISSION_RATE * 100) / 100;
-  // OGL 分档(价值=建议价,调整后配送费按建议价落档)
-  const delivery = Math.round((oglDelivery({ valueCny: price, weightG: w }) ?? abtDelivery(w)) * 100) / 100;
-  const profit = Math.round((price - commission - delivery - purchase) * 100) / 100;
+  const s = previewMap.value[row.sku]?.suggested;
+  if (!s) return null;
   return {
-    price, commission, delivery, profit,
-    saleRate: Math.round((profit / price) * 10000) / 100,
-    costRate: purchase > 0 ? Math.round((profit / purchase) * 10000) / 100 : null,
+    price: s.ceil,
+    commission: s.commission,
+    delivery: s.delivery,
+    serviceFee: s.serviceFee,
+    profit: s.profit,
+    saleRate: s.profitRateSale,
+    costRate: s.profitRateCost,
   };
 }
 
@@ -400,6 +422,7 @@ function breakdownRows(bd) {
     { k: '销售价格', v: fmtMoney(bd.price) },
     { k: 'ozon佣金', v: fmtMoney(bd.commission) },
     { k: '国际物流费', v: fmtMoney(bd.delivery) },
+    { k: '电子服务费', v: fmtMoney(bd.serviceFee) },
     { k: '利润', v: fmtMoney(bd.profit), cls: rateClass(bd.profit) },
     { k: '销售利润率', v: fmtRate(bd.saleRate), cls: rateClass(bd.saleRate) },
     { k: '成本利润率', v: fmtRate(bd.costRate), cls: rateClass(bd.costRate) },
@@ -424,6 +447,13 @@ function canTarget(row) {
   return Number(row.custom_purchase_price) > 0 && Number(row.weight_g) > 0;
 }
 
+// 目标率变更:重新批量预览(建议价依赖目标率)
+function onRateChange(row, event) {
+  rateChoice.value[row.sku] = Number(event.target.value);
+  previewMap.value = {}; // 避免旧建议价在请求期间被点击
+  loadPreview();
+}
+
 async function applyTargetPrice(row) {
   const rate = selRate(row);
   const newPrice = suggestedPrice(row);
@@ -439,7 +469,7 @@ async function applyTargetPrice(row) {
     show('改价已提交,30秒后自动回读校准', 'success');
     row.price = newPrice;
     row.old_price = Math.round(newPrice * 2 * 100) / 100;
-    await loadSummary();
+    await Promise.all([loadList(), loadSummary()]);
   } catch (e) {
     show(e.message || '改价失败', 'error');
   } finally {
@@ -836,6 +866,7 @@ onMounted(async () => {
                       </div>
                     </template>
                     <span v-else class="sub">—</span>
+                    <span v-if="previewError" class="sub" :title="previewError">利润计算暂不可用</span>
                   </div>
                   <div class="pt-act">
                     <span class="tg-line pt-mark">
@@ -847,13 +878,13 @@ onMounted(async () => {
                       :value="rateChoice[row.sku] ?? DEFAULT_TARGET_RATE"
                       :disabled="!canTarget(row)"
                       :title="canTarget(row) ? '选择目标成本利润率,再点改价' : '需先维护采购价与重量'"
-                      @change="rateChoice[row.sku] = Number($event.target.value)"
+                      @change="onRateChange(row, $event)"
                     >
                       <option v-for="r in TARGET_RATES" :key="r" :value="r">{{ r }}%</option>
                     </select>
                     <button
                       v-if="canTarget(row)" class="btn btn-sm btn-primary"
-                      :disabled="updatingSku === row.sku" @click="applyTargetPrice(row)"
+                      :disabled="updatingSku === row.sku || suggestedPrice(row) == null" @click="applyTargetPrice(row)"
                     >{{ updatingSku === row.sku ? '提交中' : '改价' }}</button>
                   </div>
                 </div>

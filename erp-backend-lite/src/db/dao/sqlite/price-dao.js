@@ -12,6 +12,30 @@ function nowIso() {
   return new Date().toISOString();
 }
 
+// 价格管理 SQL 内联公式(与 services/profit-estimator.js 单点一致)
+// 价格管理默认 OGL:配送走分档费率,电子服务费按售价×2%(15~200₽)折算;
+// @rate = RUB→CNY 汇率,缺失时服务费按 0(与 estimateProfit 的 rubCnyRate 缺失行为一致)。
+function buildPriceExpressions() {
+  const WEIGHT = `CAST(COALESCE(pdc.custom_weight_g, json_extract(pac.attributes_data, '$.weight')) AS REAL)`;
+  // 与 estimateDeliveryCny 一致:结果保留 2 位,避免 SQL 浮点尾数进入利润
+  const DELIVERY = `ROUND(${buildOglDeliverySql(WEIGHT, 'c.price', '@db', '@dg')}, 2)`;
+  const SERVICE_FEE = `CASE WHEN c.price IS NOT NULL AND @rate IS NOT NULL AND @rate > 0
+      THEN ROUND(MAX(15.0, MIN(200.0, (c.price / @rate) * 0.02)) * @rate, 2)
+      ELSE 0 END`;
+  const COMMISSION = `CASE WHEN c.price IS NOT NULL THEN ROUND(c.price * @cr, 2) END`;
+  const PROFIT = `CASE WHEN c.price IS NOT NULL AND pdc.custom_purchase_price IS NOT NULL THEN
+      ROUND(c.price * (1 - @cr)
+        - CASE WHEN ${WEIGHT} IS NOT NULL THEN ${DELIVERY} ELSE 0 END
+        - ${SERVICE_FEE}
+        - pdc.custom_purchase_price, 2)
+    END`;
+  const RATE_COST = `CASE WHEN ${PROFIT} IS NOT NULL AND pdc.custom_purchase_price > 0 THEN
+      ROUND(${PROFIT} / pdc.custom_purchase_price * 100, 2) END`;
+  const RATE_SALE = `CASE WHEN ${PROFIT} IS NOT NULL AND c.price > 0 THEN
+      ROUND(${PROFIT} / c.price * 100, 2) END`;
+  return { WEIGHT, DELIVERY, SERVICE_FEE, COMMISSION, PROFIT, RATE_COST, RATE_SALE };
+}
+
 // ── 价格缓存 ────────────────────────────────────────────────
 
 // 批量 upsert(v5+v3 同步结果)
@@ -114,23 +138,15 @@ export function listPriceProducts(params) {
     sort = 'profitRateCost', dir = 'asc',
     page = 1, pageSize = 20,
     commissionRate = 0.16, deliveryBase = 3.37, deliveryPerGram = 0.0281,
+    rubCnyRate = null,
   } = params || {};
 
   // 权重表达式:custom_weight_g > attributes_cache.weight(与 getWeightsByPackageIds 同款优先级)
-  const WEIGHT = `CAST(COALESCE(pdc.custom_weight_g, json_extract(pac.attributes_data, '$.weight')) AS REAL)`;
-  // 单件利润(CNY):售价×(1-佣金率) − 配送(无重量按0,回退打包口径) − 采购价
-  // 配送费走 OGL 分档费率(价格管理默认 OGL,2026-10-27),@db/@dg 仅作越界回退
-  const DELIVERY = buildOglDeliverySql(WEIGHT, 'c.price', '@db', '@dg');
-  const PROFIT = `CASE WHEN c.price IS NOT NULL AND pdc.custom_purchase_price IS NOT NULL THEN
-      ROUND(c.price * (1 - @cr) - CASE WHEN ${WEIGHT} IS NOT NULL THEN ${DELIVERY} ELSE 0 END - pdc.custom_purchase_price, 2)
-    END`;
-  const RATE_COST = `CASE WHEN ${PROFIT} IS NOT NULL AND pdc.custom_purchase_price > 0 THEN
-      ROUND(${PROFIT} / pdc.custom_purchase_price * 100, 2) END`;
-  const RATE_SALE = `CASE WHEN ${PROFIT} IS NOT NULL AND c.price > 0 THEN
-      ROUND(${PROFIT} / c.price * 100, 2) END`;
+  // 单件利润(CNY):售价×(1-佣金率) − 配送(无重量按0) − 电子服务费 − 采购价
+  const { WEIGHT, DELIVERY, SERVICE_FEE, COMMISSION, PROFIT, RATE_COST, RATE_SALE } = buildPriceExpressions();
 
   const where = [];
-  const args = { cr: commissionRate, db: deliveryBase, dg: deliveryPerGram };
+  const args = { cr: commissionRate, db: deliveryBase, dg: deliveryPerGram, rate: rubCnyRate };
   if (storeId) { where.push(`c.store_id = @storeId`); args.storeId = storeId; }
   if (keyword) {
     where.push(`(c.sku LIKE @kw OR c.name LIKE @kw OR c.offer_id LIKE @kw)`);
@@ -225,6 +241,9 @@ export function listPriceProducts(params) {
       pw.median_price AS pw_median_price, pw.my_rank AS pw_my_rank,
       pw.is_cheapest AS pw_is_cheapest, pw.gap_pct AS pw_gap_pct,
       pw.vs_median AS pw_vs_median, pw.status AS pw_status, pw.fetched_at AS pw_fetched_at,
+      ${COMMISSION} AS commission_cny,
+      ${DELIVERY} AS delivery_cny,
+      ${SERVICE_FEE} AS service_fee_cny,
       ${PROFIT} AS profit_cny,
       ${RATE_COST} AS profit_rate_cost,
       ${RATE_SALE} AS profit_rate_sale`;
@@ -428,13 +447,13 @@ export function lastPriceChange(sku) {
 
 // ── 顶部统计条 ──────────────────────────────────────────────
 
-export function priceManageSummary({ commissionRate = 0.16, deliveryBase = 3.37, deliveryPerGram = 0.0281 } = {}) {
-  const WEIGHT = `CAST(COALESCE(pdc.custom_weight_g, json_extract(pac.attributes_data, '$.weight')) AS REAL)`;
-  const DELIVERY = buildOglDeliverySql(WEIGHT, 'c.price', '@db', '@dg');
-  const PROFIT = `CASE WHEN c.price IS NOT NULL AND pdc.custom_purchase_price IS NOT NULL THEN
-      c.price * (1 - @cr) - CASE WHEN ${WEIGHT} IS NOT NULL THEN ${DELIVERY} ELSE 0 END - pdc.custom_purchase_price
-    END`;
-  const RATE_COST = `CASE WHEN ${PROFIT} IS NOT NULL AND pdc.custom_purchase_price > 0 THEN ${PROFIT} / pdc.custom_purchase_price * 100 END`;
+export function priceManageSummary({
+  commissionRate = 0.16,
+  deliveryBase = 3.37,
+  deliveryPerGram = 0.0281,
+  rubCnyRate = null,
+} = {}) {
+  const { WEIGHT, PROFIT, RATE_COST } = buildPriceExpressions();
   const row = db
     .prepare(
       `SELECT COUNT(*) AS total,
@@ -445,7 +464,7 @@ export function priceManageSummary({ commissionRate = 0.16, deliveryBase = 3.37,
        LEFT JOIN product_data_cache pdc ON pdc.sku = c.sku
        LEFT JOIN product_attributes_cache pac ON pac.sku = c.sku`
     )
-    .get({ cr: commissionRate, db: deliveryBase, dg: deliveryPerGram });
+    .get({ cr: commissionRate, db: deliveryBase, dg: deliveryPerGram, rate: rubCnyRate });
   return {
     total: row.total || 0,
     purchaseSet: row.purchase_set || 0,
