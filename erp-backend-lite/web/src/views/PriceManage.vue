@@ -816,7 +816,7 @@ onMounted(async () => {
 
     <!-- 统计条 -->
     <div class="pm-summary" v-if="summary">
-      <span class="sum-item">商品 <b>{{ summary.total }}</b></span>
+      <span class="sum-item" title="仅统计商品列表中存在的在售商品(不含 Ozon 已归档/下架商品)">商品 <b>{{ summary.total }}</b></span>
       <span class="sum-item">已设采购价 <b>{{ summary.purchaseSet }}</b></span>
       <span class="sum-item">已设重量 <b>{{ summary.weightSet }}</b></span>
       <span class="sum-item sum-warn">有VAT成本率&lt;20% <b>{{ summary.lowProfit }}</b></span>

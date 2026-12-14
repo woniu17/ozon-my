@@ -135,8 +135,10 @@ export function getSkuCustoms(sku) {
 export function priceCacheStores() {
   return db
     .prepare(
-      `SELECT store_id AS storeId, COUNT(*) AS count, MAX(synced_at) AS lastSyncedAt
-       FROM op_product_price_cache GROUP BY store_id ORDER BY count DESC`
+      `SELECT c.store_id AS storeId, COUNT(*) AS count, MAX(c.synced_at) AS lastSyncedAt
+       FROM op_product_price_cache c
+       JOIN product_data_cache pdc ON pdc.sku = c.sku
+       GROUP BY c.store_id ORDER BY count DESC`
     )
     .all();
 }
@@ -215,7 +217,9 @@ export function listPriceProducts(params) {
 
   const base = `
     FROM op_product_price_cache c
-    LEFT JOIN product_data_cache pdc ON pdc.sku = c.sku
+    -- 价格缓存包含已归档/下架商品;商品列表只保留在售商品(product_data_cache)
+    -- 价格管理对齐商品列表口径:内连接过滤掉不在商品列表的归档 SKU(2026-12-14)
+    JOIN product_data_cache pdc ON pdc.sku = c.sku
     LEFT JOIN product_attributes_cache pac ON pac.sku = c.sku
     LEFT JOIN (
       -- 总销量(剔除已取消,有无销量判断)+ 90天销量 + 参考采购价(有分摊采购金额的行,采购额/数量加权)
@@ -485,7 +489,7 @@ export function priceManageSummary({
               SUM(CASE WHEN ${WEIGHT} IS NOT NULL THEN 1 ELSE 0 END) AS weight_set,
               SUM(CASE WHEN ${RATE_COST} IS NOT NULL AND ${RATE_COST} < 20 THEN 1 ELSE 0 END) AS low_profit
        FROM op_product_price_cache c
-       LEFT JOIN product_data_cache pdc ON pdc.sku = c.sku
+       JOIN product_data_cache pdc ON pdc.sku = c.sku
        LEFT JOIN product_attributes_cache pac ON pac.sku = c.sku`
     )
     .get({ cr: commissionRate, db: deliveryBase, dg: deliveryPerGram, rate: rubCnyRate });
