@@ -101,29 +101,32 @@ export function buildPricingPreview({
         qty,
         weightG: weightG,
         unit: null,
+        unitNoVat: null,
+        unitVat: null,
         line: null,
+        lineNoVat: null,
+        lineVat: null,
         listing: null,
+        listingNoVat: null,
+        listingVat: null,
         suggested: null,
         error,
       });
       continue;
     }
 
-    const unit = withVat(
-      estimateProfit(
-        breakdownArgs({
-          amountCny: amount,
-          purchaseCny: purchase,
-          weightG,
-          deliveryMethodName: itemDeliveryMethod,
-          tplIntegrationType: itemTplIntegrationType,
-          rubCnyRate,
-        })
-      ),
-      amount,
-      purchase,
-      includeVat
+    const unitNoVat = estimateProfit(
+      breakdownArgs({
+        amountCny: amount,
+        purchaseCny: purchase,
+        weightG,
+        deliveryMethodName: itemDeliveryMethod,
+        tplIntegrationType: itemTplIntegrationType,
+        rubCnyRate,
+      })
     );
+    const unitVat = withVat(unitNoVat, amount, purchase, true);
+    const unit = includeVat ? unitVat : unitNoVat;
     // 行口径:qty 累加后按一行一份配送/服务费计算,供采购弹窗逐行展示
     const lineEst = estimateProfit(
       breakdownArgs({
@@ -135,29 +138,34 @@ export function buildPricingPreview({
         rubCnyRate,
       })
     );
-    const line = {
-      ...withVat(lineEst, amount * qty, purchase * qty, includeVat),
+    const lineNoVat = {
+      ...lineEst,
       revenue: round2(amount * qty),
       purchase: round2(purchase * qty),
     };
-    const listing =
-      listingPrice > 0
-        ? withVat(
-            estimateProfit(
-              breakdownArgs({
-                amountCny: listingPrice,
-                purchaseCny: purchase,
-                weightG,
-                deliveryMethodName: itemDeliveryMethod,
-                tplIntegrationType: itemTplIntegrationType,
-                rubCnyRate,
-              })
-            ),
-            listingPrice,
-            purchase,
-            includeVat
-          )
-        : null;
+    const lineVat = {
+      ...withVat(lineEst, amount * qty, purchase * qty, true),
+      revenue: round2(amount * qty),
+      purchase: round2(purchase * qty),
+    };
+    const line = includeVat ? lineVat : lineNoVat;
+    let listingNoVat = null;
+    let listingVat = null;
+    if (listingPrice > 0) {
+      const listingEst = estimateProfit(
+        breakdownArgs({
+          amountCny: listingPrice,
+          purchaseCny: purchase,
+          weightG,
+          deliveryMethodName: itemDeliveryMethod,
+          tplIntegrationType: itemTplIntegrationType,
+          rubCnyRate,
+        })
+      );
+      listingNoVat = listingEst;
+      listingVat = withVat(listingEst, listingPrice, purchase, true);
+    }
+    const listing = includeVat ? listingVat : listingNoVat;
 
     let suggested = null;
     if (targetRate != null && Number.isFinite(targetRate) && hasWeight) {
@@ -174,32 +182,27 @@ export function buildPricingPreview({
       if (rawPrice != null) {
         // 取整可能跨 OGL 价值档,必须按取整价重算配送与服务费
         const ceilPrice = Math.ceil(rawPrice);
-        const atCeil = withVat(
-          estimateProfit(
-            breakdownArgs({
-              amountCny: ceilPrice,
-              purchaseCny: purchase,
-              weightG,
-              deliveryMethodName: itemDeliveryMethod,
-              tplIntegrationType: itemTplIntegrationType,
-              rubCnyRate,
-            })
-          ),
-          ceilPrice,
-          purchase,
-          includeVat
+        const atCeilNoVat = estimateProfit(
+          breakdownArgs({
+            amountCny: ceilPrice,
+            purchaseCny: purchase,
+            weightG,
+            deliveryMethodName: itemDeliveryMethod,
+            tplIntegrationType: itemTplIntegrationType,
+            rubCnyRate,
+          })
         );
+        const atCeilVat = withVat(atCeilNoVat, ceilPrice, purchase, true);
         suggested = {
+          ...(includeVat ? atCeilVat : atCeilNoVat),
           raw: rawPrice,
           ceil: ceilPrice,
-          commission: atCeil.commission,
-          delivery: atCeil.delivery,
-          serviceFee: atCeil.serviceFee,
-          vat: atCeil.vat,
-          costWithVat: atCeil.costWithVat,
-          profit: atCeil.profit,
-          profitRateCost: atCeil.profitRateCost,
-          profitRateSale: atCeil.profitRateSale,
+          noVatProfit: atCeilNoVat.profit,
+          noVatProfitRateCost: atCeilNoVat.profitRateCost,
+          vatProfit: atCeilVat.profit,
+          vatProfitRateCost: atCeilVat.profitRateCost,
+          vat: atCeilVat.vat,
+          costWithVat: atCeilVat.costWithVat,
         };
       }
     }
@@ -217,41 +220,52 @@ export function buildPricingPreview({
       qty,
       weightG,
       unit,
+      unitNoVat,
+      unitVat,
       line,
+      lineNoVat,
+      lineVat,
       listing,
+      listingNoVat,
+      listingVat,
       suggested,
       error: null,
     });
   }
 
   let pkg = null;
+  let pkgNoVat = null;
+  let pkgVat = null;
   if (validCount > 0) {
     // 任一商品缺重量 → 整包重量视为缺失(配送不扣,服务费仍按整包价值扣)
     const packageWeightG = weightMissingAny ? null : packageWeight;
-    const est = withVat(
-      estimateProfit(
-        breakdownArgs({
-          amountCny: packageRevenue,
-          purchaseCny: packagePurchase,
-          weightG: packageWeightG,
-          deliveryMethodName,
-          tplIntegrationType,
-          rubCnyRate,
-        })
-      ),
-      packageRevenue,
-      packagePurchase,
-      includeVat
+    const estNoVat = estimateProfit(
+      breakdownArgs({
+        amountCny: packageRevenue,
+        purchaseCny: packagePurchase,
+        weightG: packageWeightG,
+        deliveryMethodName,
+        tplIntegrationType,
+        rubCnyRate,
+      })
     );
-    pkg = {
-      ...est,
+    const estVat = withVat(estNoVat, packageRevenue, packagePurchase, true);
+    const common = {
       revenue: round2(packageRevenue),
       purchase: round2(packagePurchase),
       weightG: packageWeightG,
-      deliveryGroup: est.deliveryGroup || null,
       partial,
     };
+    pkgNoVat = { ...estNoVat, ...common, deliveryGroup: estNoVat.deliveryGroup || null };
+    pkgVat = { ...estVat, ...common, deliveryGroup: estVat.deliveryGroup || null };
+    pkg = includeVat ? pkgVat : pkgNoVat;
   }
 
-  return { rubCnyRate: rubCnyRate ?? null, items: outItems, package: pkg };
+  return {
+    rubCnyRate: rubCnyRate ?? null,
+    items: outItems,
+    package: pkg,
+    packageNoVat: pkgNoVat,
+    packageVat: pkgVat,
+  };
 }

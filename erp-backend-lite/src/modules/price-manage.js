@@ -236,6 +236,10 @@ function buildBatchPlan(rows, targetRate, rate, since) {
     let suggestedPrice = null;
     let newProfit = null;
     let newRateCost = null;
+    let newNoVatProfit = null;
+    let newNoVatRateCost = null;
+    let newVatProfit = null;
+    let newVatRateCost = null;
     let newVat = null;
     let newCostWithVat = null;
     let increasePct = null;
@@ -265,6 +269,10 @@ function buildBatchPlan(rows, targetRate, rate, since) {
           newCostWithVat = Math.round((purchase + newVat) * 100) / 100;
           newProfit = Math.round(((Number(est.profit) || 0) - newVat) * 100) / 100;
           newRateCost = newCostWithVat > 0 ? Math.round((newProfit / newCostWithVat) * 10000) / 100 : null;
+          newNoVatProfit = Math.round((Number(est.profit) || 0) * 100) / 100;
+          newNoVatRateCost = purchase > 0 ? Math.round((newNoVatProfit / purchase) * 10000) / 100 : null;
+          newVatProfit = newProfit;
+          newVatRateCost = newRateCost;
           increasePct = price > 0 ? Math.round((suggestedPrice / price - 1) * 10000) / 100 : null;
         }
       }
@@ -289,6 +297,14 @@ function buildBatchPlan(rows, targetRate, rate, since) {
       newCostWithVat,
       newProfit,
       newRateCost,
+      newNoVatProfit,
+      newNoVatRateCost,
+      newVatProfit,
+      newVatRateCost,
+      currentNoVatProfit: row.no_vat_profit_cny,
+      currentNoVatRateCost: row.no_vat_profit_rate_cost,
+      currentVatProfit: row.vat_profit_cny,
+      currentVatRateCost: row.vat_profit_rate_cost,
       action: skipReason ? 'skip' : 'update',
       skipReason,
       _oldPrice: price,

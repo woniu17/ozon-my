@@ -25,7 +25,6 @@ const DEFAULT_TARGET_RATE = 40;
 
 const SORTS = [
   { key: 'profitRateCost', label: '含税成本利润率' },
-  { key: 'profitRateSale', label: '销售利润率' },
   { key: 'profit', label: '当前利润' },
   { key: 'price', label: '售价' },
   { key: 'sales90', label: '90天销量' },
@@ -400,9 +399,10 @@ function currentBreakdown(row) {
     serviceFee: Number(row.service_fee_cny) || 0,
     vat: Number(row.vat_cny) || 0,
     costWithVat: row.cost_with_vat_cny != null ? Number(row.cost_with_vat_cny) : null,
-    profit: Number(row.profit_cny) || 0,
-    saleRate: row.profit_rate_sale,
-    costRate: row.profit_rate_cost,
+    noVatProfit: Number(row.no_vat_profit_cny) || 0,
+    noVatRateCost: row.no_vat_profit_rate_cost,
+    vatProfit: Number(row.vat_profit_cny) || 0,
+    vatRateCost: row.vat_profit_rate_cost,
   };
 }
 
@@ -417,9 +417,10 @@ function adjustedProfit(row) {
     serviceFee: s.serviceFee,
     vat: s.vat,
     costWithVat: s.costWithVat,
-    profit: s.profit,
-    saleRate: s.profitRateSale,
-    costRate: s.profitRateCost,
+    noVatProfit: s.noVatProfit,
+    noVatRateCost: s.noVatProfitRateCost,
+    vatProfit: s.vatProfit,
+    vatRateCost: s.vatProfitRateCost,
   };
 }
 
@@ -433,9 +434,10 @@ function breakdownRows(bd) {
     { k: '电子服务费', v: fmtMoney(bd.serviceFee) },
     { k: 'VAT(估)', v: fmtMoney(bd.vat) },
     { k: '含税成本', v: fmtMoney(bd.costWithVat) },
-    { k: '利润', v: fmtMoney(bd.profit), cls: rateClass(bd.profit) },
-    { k: '销售利润率', v: fmtRate(bd.saleRate), cls: rateClass(bd.saleRate) },
-    { k: '成本利润率(含VAT)', v: fmtRate(bd.costRate), cls: rateClass(bd.costRate) },
+    { k: '无VAT利润', v: fmtMoney(bd.noVatProfit), cls: rateClass(bd.noVatProfit) },
+    { k: '无VAT成本利润率', v: fmtRate(bd.noVatRateCost), cls: rateClass(bd.noVatRateCost) },
+    { k: '有VAT利润', v: fmtMoney(bd.vatProfit), cls: rateClass(bd.vatProfit) },
+    { k: '有VAT成本利润率', v: fmtRate(bd.vatRateCost), cls: rateClass(bd.vatRateCost) },
   ];
 }
 
@@ -817,7 +819,7 @@ onMounted(async () => {
       <span class="sum-item">商品 <b>{{ summary.total }}</b></span>
       <span class="sum-item">已设采购价 <b>{{ summary.purchaseSet }}</b></span>
       <span class="sum-item">已设重量 <b>{{ summary.weightSet }}</b></span>
-      <span class="sum-item sum-warn">含税成本率&lt;20% <b>{{ summary.lowProfit }}</b></span>
+      <span class="sum-item sum-warn">有VAT成本率&lt;20% <b>{{ summary.lowProfit }}</b></span>
     </div>
 
     <!-- 筛选/排序栏 -->
@@ -1141,8 +1143,14 @@ onMounted(async () => {
                   <th>现价</th>
                   <th>建议价</th>
                   <th>涨幅</th>
-                  <th>当前含税成本率</th>
-                  <th>调整后含税成本率</th>
+                  <th>当前无VAT利润</th>
+                  <th>调整后无VAT利润</th>
+                  <th>当前无VAT成本率</th>
+                  <th>调整后无VAT成本率</th>
+                  <th>当前有VAT利润</th>
+                  <th>调整后有VAT利润</th>
+                  <th>当前有VAT成本率</th>
+                  <th>调整后有VAT成本率</th>
                   <th>状态</th>
                 </tr>
               </thead>
@@ -1152,8 +1160,14 @@ onMounted(async () => {
                   <td>{{ fmtMoney(it.price) }}</td>
                   <td>{{ it.suggestedPrice != null ? fmtMoney(it.suggestedPrice) : '—' }}</td>
                   <td :class="it.increasePct > 0 ? 'profit-neg' : 'profit-pos'">{{ it.increasePct != null ? (it.increasePct > 0 ? '+' : '') + it.increasePct.toFixed(2) + '%' : '—' }}</td>
-                  <td>{{ fmtRate(it.currentRateCost) }}</td>
-                  <td>{{ fmtRate(it.newRateCost) }}</td>
+                  <td>{{ fmtMoney(it.currentNoVatProfit) }}</td>
+                  <td>{{ fmtMoney(it.newNoVatProfit) }}</td>
+                  <td>{{ fmtRate(it.currentNoVatRateCost) }}</td>
+                  <td>{{ fmtRate(it.newNoVatRateCost) }}</td>
+                  <td>{{ fmtMoney(it.currentVatProfit) }}</td>
+                  <td>{{ fmtMoney(it.newVatProfit) }}</td>
+                  <td>{{ fmtRate(it.currentVatRateCost) }}</td>
+                  <td>{{ fmtRate(it.newVatRateCost) }}</td>
                   <td>
                     <span v-if="it.action === 'update'" class="batch-ok">可改价</span>
                     <span v-else class="batch-skip" :title="batchReasonText(it.skipReason)">跳过：{{ batchReasonText(it.skipReason) }}</span>
