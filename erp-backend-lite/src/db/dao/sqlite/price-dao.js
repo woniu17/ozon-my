@@ -7,6 +7,7 @@
 //   - 利润/利润率/建议价不在库里计算,由 services/profit-estimator.js 统一(排序场景在 SQL 内联同款公式)
 import { db } from '../../index.js';
 import { buildOglDeliverySql } from '../../../services/ogl-freight.js';
+import { VAT_RATE } from '../../../services/profit-estimator.js';
 
 function nowIso() {
   return new Date().toISOString();
@@ -15,7 +16,7 @@ function nowIso() {
 // 价格管理 SQL 内联公式(与 services/profit-estimator.js 单点一致)
 // 价格管理默认 OGL:配送走分档费率,电子服务费按售价×2%(15~200₽)折算;
 // @rate = RUB→CNY 汇率,缺失时服务费按 0(与 estimateProfit 的 rubCnyRate 缺失行为一致)。
-function buildPriceExpressions() {
+function buildPriceExpressions(includeVat = false) {
   const WEIGHT = `CAST(COALESCE(pdc.custom_weight_g, json_extract(pac.attributes_data, '$.weight')) AS REAL)`;
   // 与 estimateDeliveryCny 一致:结果保留 2 位,避免 SQL 浮点尾数进入利润
   const DELIVERY = `ROUND(${buildOglDeliverySql(WEIGHT, 'c.price', '@db', '@dg')}, 2)`;
@@ -23,17 +24,21 @@ function buildPriceExpressions() {
       THEN ROUND(MAX(15.0, MIN(200.0, (c.price / @rate) * 0.02)) * @rate, 2)
       ELSE 0 END`;
   const COMMISSION = `CASE WHEN c.price IS NOT NULL THEN ROUND(c.price * @cr, 2) END`;
+  // VAT 口径(2026-12-14):VAT = 售价×22%;成本 = 采购 + VAT
+  const VAT = includeVat ? `ROUND(c.price * ${VAT_RATE}, 2)` : `0`;
+  const COST = includeVat ? `ROUND(pdc.custom_purchase_price + ${VAT}, 2)` : `pdc.custom_purchase_price`;
   const PROFIT = `CASE WHEN c.price IS NOT NULL AND pdc.custom_purchase_price IS NOT NULL THEN
       ROUND(c.price * (1 - @cr)
         - CASE WHEN ${WEIGHT} IS NOT NULL THEN ${DELIVERY} ELSE 0 END
         - ${SERVICE_FEE}
+        - ${includeVat ? VAT : '0'}
         - pdc.custom_purchase_price, 2)
     END`;
-  const RATE_COST = `CASE WHEN ${PROFIT} IS NOT NULL AND pdc.custom_purchase_price > 0 THEN
-      ROUND(${PROFIT} / pdc.custom_purchase_price * 100, 2) END`;
+  const RATE_COST = `CASE WHEN ${PROFIT} IS NOT NULL AND ${COST} > 0 THEN
+      ROUND(${PROFIT} / ${COST} * 100, 2) END`;
   const RATE_SALE = `CASE WHEN ${PROFIT} IS NOT NULL AND c.price > 0 THEN
       ROUND(${PROFIT} / c.price * 100, 2) END`;
-  return { WEIGHT, DELIVERY, SERVICE_FEE, COMMISSION, PROFIT, RATE_COST, RATE_SALE };
+  return { WEIGHT, DELIVERY, SERVICE_FEE, COMMISSION, VAT, COST, PROFIT, RATE_COST, RATE_SALE };
 }
 
 // ── 价格缓存 ────────────────────────────────────────────────
@@ -138,12 +143,13 @@ export function listPriceProducts(params) {
     sort = 'profitRateCost', dir = 'asc',
     page = 1, pageSize = 20,
     commissionRate = 0.16, deliveryBase = 3.37, deliveryPerGram = 0.0281,
-    rubCnyRate = null,
+    rubCnyRate = null, includeVat = false,
   } = params || {};
 
   // 权重表达式:custom_weight_g > attributes_cache.weight(与 getWeightsByPackageIds 同款优先级)
-  // 单件利润(CNY):售价×(1-佣金率) − 配送(无重量按0) − 电子服务费 − 采购价
-  const { WEIGHT, DELIVERY, SERVICE_FEE, COMMISSION, PROFIT, RATE_COST, RATE_SALE } = buildPriceExpressions();
+  // 单件利润(CNY):售价×(1-佣金率) − 配送(无重量按0) − 电子服务费 − VAT − 采购价
+  const { WEIGHT, DELIVERY, SERVICE_FEE, COMMISSION, VAT, COST, PROFIT, RATE_COST, RATE_SALE } =
+    buildPriceExpressions(includeVat);
 
   const where = [];
   const args = { cr: commissionRate, db: deliveryBase, dg: deliveryPerGram, rate: rubCnyRate };
@@ -244,6 +250,8 @@ export function listPriceProducts(params) {
       ${COMMISSION} AS commission_cny,
       ${DELIVERY} AS delivery_cny,
       ${SERVICE_FEE} AS service_fee_cny,
+      ${VAT} AS vat_cny,
+      ${COST} AS cost_with_vat_cny,
       ${PROFIT} AS profit_cny,
       ${RATE_COST} AS profit_rate_cost,
       ${RATE_SALE} AS profit_rate_sale`;
@@ -452,8 +460,9 @@ export function priceManageSummary({
   deliveryBase = 3.37,
   deliveryPerGram = 0.0281,
   rubCnyRate = null,
+  includeVat = false,
 } = {}) {
-  const { WEIGHT, PROFIT, RATE_COST } = buildPriceExpressions();
+  const { WEIGHT, PROFIT, RATE_COST } = buildPriceExpressions(includeVat);
   const row = db
     .prepare(
       `SELECT COUNT(*) AS total,

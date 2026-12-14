@@ -13,12 +13,14 @@ import { db } from '../db/index.js';
 import * as priceDao from '../db/dao/sqlite/price-dao.js';
 import { getRubCnyRate } from '../db/dao/sqlite/accrual-dao.js';
 import { enqueuePriceWatch, ensureWorker, listPriceWatchTasks } from '../services/price-watch-queue.js';
-import { productInfoPricesV5, productImportPrices } from '../services/ozon-opi.js';
+import { productInfoPricesV5, productImportPrices, productImportPricesBatch } from '../services/ozon-opi.js';
 import {
   DEFAULT_COMMISSION_RATE,
   DELIVERY_BASE_CNY,
   DELIVERY_PER_G_CNY,
+  estimateProfit,
   suggestPrice,
+  VAT_RATE,
 } from '../services/profit-estimator.js';
 import { OGL_TARIFF_GROUPS } from '../services/ogl-freight.js';
 import { buildPricingPreview } from '../services/pricing-preview.js';
@@ -165,6 +167,7 @@ router.post('/admin/api/price-manage/preview', (req, res, next) => {
       deliveryMethodName: b.deliveryMethodName || null,
       tplIntegrationType: b.tplIntegrationType || null,
       rubCnyRate: rateInfo?.rate || null,
+      includeVat: b.includeVat === true || b.includeVat === '1',
     });
     const errors = result.items.filter((it) => it.error).length;
     logger.info(
@@ -174,6 +177,266 @@ router.post('/admin/api/price-manage/preview', (req, res, next) => {
     res.json(ok(result));
   } catch (e) {
     logger.warn({ err: e?.message }, '[price-preview] failed');
+    next(e);
+  }
+});
+
+// ── 筛选批量改价(VAT 口径,2026-12-14) ──
+// dryRun 默认 true;执行必须 confirm=true;单批上限 200。
+const BATCH_MAX_ITEMS = 200;
+const BATCH_CHUNK = 100;
+
+function normalizePriceFilters(q = {}) {
+  return {
+    storeId: q.storeId || undefined,
+    keyword: (q.keyword || '').trim() || undefined,
+    purchaseSet: ['set', 'unset'].includes(q.purchaseSet) ? q.purchaseSet : undefined,
+    weightSet: ['set', 'unset'].includes(q.weightSet) ? q.weightSet : undefined,
+    profitRateMin: q.profitRateMin || undefined,
+    profitRateMax: q.profitRateMax || undefined,
+    hasSales: ['yes', 'no'].includes(q.hasSales) ? q.hasSales : undefined,
+    lastOrderRange: ['week', '7to14', 'over14'].includes(q.lastOrderRange) ? q.lastOrderRange : undefined,
+  };
+}
+
+function fetchBatchRows(filters, rate) {
+  const base = {
+    ...filters,
+    ...ESTIMATOR_PARAMS,
+    rubCnyRate: rate,
+    includeVat: true,
+    page: 1,
+    pageSize: 100,
+    sort: 'profitRateCost',
+    dir: 'asc',
+  };
+  const first = priceDao.listPriceProducts(base);
+  if (first.total > BATCH_MAX_ITEMS) return { matched: first.total, rows: [] };
+  let rows = first.items || [];
+  if (first.total > 100) {
+    const second = priceDao.listPriceProducts({ ...base, page: 2 });
+    rows = rows.concat(second.items || []);
+  }
+  return { matched: first.total, rows };
+}
+
+function buildBatchPlan(rows, targetRate, rate, since) {
+  const items = [];
+  for (const row of rows) {
+    const sku = row.sku;
+    const price = Number(row.price) || 0;
+    const purchase = Number(row.custom_purchase_price) || 0;
+    const weightG = row.weight_g != null ? Number(row.weight_g) : null;
+    const productId = row.product_id;
+    let skipReason = null;
+    if (!(purchase > 0)) skipReason = 'no_purchase';
+    else if (!(weightG > 0)) skipReason = 'no_weight';
+    else if (!productId) skipReason = 'no_product_id';
+
+    let suggestedPrice = null;
+    let newProfit = null;
+    let newRateCost = null;
+    let newVat = null;
+    let newCostWithVat = null;
+    let increasePct = null;
+    if (!skipReason) {
+      const raw = suggestPrice({
+        purchaseCny: purchase,
+        weightG,
+        targetRate,
+        tplIntegrationType: 'ozon_outsourced',
+        rubCnyRate: rate,
+        includeVat: true,
+      });
+      if (raw == null) skipReason = 'no_solution';
+      else {
+        suggestedPrice = Math.ceil(raw);
+        if (suggestedPrice === price) skipReason = 'no_change';
+        else if (priceDao.countPriceChangesSince(sku, since) >= PRICE_UPDATE_HOURLY_LIMIT) skipReason = 'rate_limited';
+        else {
+          const est = estimateProfit({
+            amountCny: suggestedPrice,
+            purchaseCny: purchase,
+            weightG,
+            tplIntegrationType: 'ozon_outsourced',
+            rubCnyRate: rate,
+          });
+          newVat = Math.round(suggestedPrice * VAT_RATE * 100) / 100;
+          newCostWithVat = Math.round((purchase + newVat) * 100) / 100;
+          newProfit = Math.round(((Number(est.profit) || 0) - newVat) * 100) / 100;
+          newRateCost = newCostWithVat > 0 ? Math.round((newProfit / newCostWithVat) * 10000) / 100 : null;
+          increasePct = price > 0 ? Math.round((suggestedPrice / price - 1) * 10000) / 100 : null;
+        }
+      }
+    }
+
+    items.push({
+      sku,
+      storeId: row.store_id,
+      productId,
+      offerId: row.offer_id,
+      currencyCode: row.currency_code || 'CNY',
+      price,
+      purchase,
+      weightG,
+      vat: row.vat_cny,
+      costWithVat: row.cost_with_vat_cny,
+      currentProfit: row.profit_cny,
+      currentRateCost: row.profit_rate_cost,
+      suggestedPrice,
+      increasePct,
+      newVat,
+      newCostWithVat,
+      newProfit,
+      newRateCost,
+      action: skipReason ? 'skip' : 'update',
+      skipReason,
+      _oldPrice: price,
+      _oldOldPrice: row.old_price,
+      _salesPercentFbs: row.sales_percent_fbs,
+      _marketMinPriceRub: row.market_min_price_rub,
+    });
+  }
+  return items;
+}
+
+router.post('/admin/api/price-manage/batch-price-change', async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const filters = normalizePriceFilters(body.filters || {});
+    const targetRate = Number(body.targetRate);
+    const dryRun = body.dryRun !== false;
+    const confirm = body.confirm === true;
+    if (!Number.isFinite(targetRate) || targetRate <= 0 || targetRate >= 2.818) {
+      return res.status(400).json({ ok: false, message: '目标成本利润率必须在 0~281.8% 之间' });
+    }
+    if (!dryRun && !confirm) {
+      return res.status(400).json({ ok: false, message: '执行批量改价必须 confirm=true' });
+    }
+    const rate = getRubCnyRate()?.rate || null;
+    if (!rate) return res.status(400).json({ ok: false, message: '缺少 RUB→CNY 汇率，无法按 VAT 口径计算' });
+
+    const { matched, rows } = fetchBatchRows(filters, rate);
+    if (matched > BATCH_MAX_ITEMS) {
+      return res.status(400).json({
+        ok: false,
+        code: 'BATCH_TOO_LARGE',
+        matched,
+        message: `匹配 ${matched} 个 SKU，超过单批上限 ${BATCH_MAX_ITEMS}，请缩小筛选范围`,
+      });
+    }
+    const since = new Date(Date.now() - 3600_000).toISOString();
+    const plan = buildBatchPlan(rows, targetRate, rate, since);
+    if (dryRun) {
+      const items = plan.map(({ _oldPrice, _oldOldPrice, _salesPercentFbs, _marketMinPriceRub, ...rest }) => rest);
+      return res.json(ok({ matched, limit: BATCH_MAX_ITEMS, dryRun: true, items }));
+    }
+
+    // ── 执行 ──
+    const startedAt = Date.now();
+    const resultItems = [];
+    const eligible = [];
+    for (const item of plan) {
+      if (item.action !== 'update') {
+        resultItems.push({ sku: item.sku, status: 'skipped', reason: item.skipReason, price: item.price });
+        continue;
+      }
+      const recent = priceDao.countPriceChangesSince(item.sku, since);
+      if (recent >= PRICE_UPDATE_HOURLY_LIMIT) {
+        resultItems.push({ sku: item.sku, status: 'skipped', reason: 'rate_limited', price: item.price });
+        continue;
+      }
+      eligible.push(item);
+    }
+
+    let updated = 0;
+    let failed = 0;
+    for (let start = 0; start < eligible.length; start += BATCH_CHUNK) {
+      const chunk = eligible.slice(start, start + BATCH_CHUNK);
+      const byStore = new Map();
+      for (const item of chunk) {
+        if (!byStore.has(item.storeId)) byStore.set(item.storeId, []);
+        byStore.get(item.storeId).push(item);
+      }
+      for (const [storeId, storeItems] of byStore) {
+        const store = resolveStore(storeId);
+        if (!store) {
+          for (const item of storeItems) {
+            failed += 1;
+            resultItems.push({ sku: item.sku, status: 'failed', reason: 'store_not_found', price: item.price });
+          }
+          continue;
+        }
+        let resp;
+        try {
+          resp = await productImportPricesBatch(
+            store,
+            storeItems.map((item) => ({
+              productId: item.productId,
+              price: item.suggestedPrice,
+              oldPrice: Math.round(item.suggestedPrice * 2 * 100) / 100,
+              minPrice: item.suggestedPrice,
+              currencyCode: item.currencyCode,
+            }))
+          );
+        } catch (e) {
+          for (const item of storeItems) {
+            failed += 1;
+            resultItems.push({ sku: item.sku, status: 'failed', reason: e.message || 'ozon_call_failed', price: item.price });
+          }
+          continue;
+        }
+        const results = Array.isArray(resp?.result) ? resp.result : (resp?.result ? [resp.result] : []);
+        const byProduct = new Map(results.map((r) => [Number(r.product_id), r]));
+        const byOffer = new Map(results.filter((r) => r.offer_id).map((r) => [String(r.offer_id), r]));
+        for (const item of storeItems) {
+          const r = byProduct.get(Number(item.productId)) || (item.offerId ? byOffer.get(String(item.offerId)) : null);
+          if (r?.updated === true) {
+            const oldPrice = item._oldPrice;
+            const oldOldPrice = item._oldOldPrice;
+            const newPrice = item.suggestedPrice;
+            priceDao.insertPriceChangeLog({
+              storeId: item.storeId,
+              sku: item.sku,
+              productId: item.productId,
+              oldPrice,
+              newPrice,
+              oldOldPrice,
+              currencyCode: item.currencyCode,
+              targetRate,
+              source: 'batch',
+            });
+            priceDao.upsertPriceCacheRows([{
+              sku: item.sku,
+              storeId: item.storeId,
+              productId: item.productId,
+              offerId: item.offerId,
+              price: newPrice,
+              oldPrice: Math.round(newPrice * 2 * 100) / 100,
+              minPrice: newPrice,
+              currencyCode: item.currencyCode,
+              salesPercentFbs: item._salesPercentFbs,
+              marketMinPriceRub: item._marketMinPriceRub,
+            }]);
+            updated += 1;
+            resultItems.push({ sku: item.sku, status: 'updated', price: newPrice, oldPrice });
+          } else {
+            failed += 1;
+            const errMsg = r?.errors?.map((e) => `${e.code}:${e.message}`).join('; ') || 'Ozon 未确认 updated=true';
+            resultItems.push({ sku: item.sku, status: 'failed', reason: errMsg, price: item.price });
+          }
+        }
+      }
+    }
+
+    const skipped = resultItems.filter((r) => r.status === 'skipped').length;
+    logger.info(
+      { matched, updated, failed, skipped, targetRate, filters, durationMs: Date.now() - startedAt },
+      '[batch-price]'
+    );
+    res.json(ok({ matched, limit: BATCH_MAX_ITEMS, dryRun: false, updated, failed, skipped, items: resultItems }));
+  } catch (e) {
+    logger.warn({ err: e?.message }, '[batch-price] failed');
     next(e);
   }
 });
@@ -196,6 +459,7 @@ router.get('/admin/api/price-manage/list', (req, res) => {
     pageSize: q.pageSize || 20,
     ...ESTIMATOR_PARAMS,
     rubCnyRate: getRubCnyRate()?.rate || null,
+    includeVat: q.vat === '1' || q.vat === 'true',
   })));
 });
 
@@ -256,12 +520,13 @@ router.post('/admin/api/price-manage/price-watch/fetch', async (req, res, next) 
 });
 
 // ── 顶部统计条 ──
-router.get('/admin/api/price-manage/summary', (_req, res) => {
+router.get('/admin/api/price-manage/summary', (req, res) => {
   res.json(
     ok(
       priceDao.priceManageSummary({
         ...ESTIMATOR_PARAMS,
         rubCnyRate: getRubCnyRate()?.rate || null,
+        includeVat: req.query.vat === '1' || req.query.vat === 'true',
       })
     )
   );
@@ -330,7 +595,8 @@ router.get('/admin/api/price-manage/skus-info', (req, res, next) => {
 // 改价参数(用户确认 2026-09-18):price=新价,old_price=新价×2,min_price=新价,currency_code='CNY'
 router.post('/admin/api/price-manage/price-update', async (req, res, next) => {
   try {
-    const { sku, newPrice, targetRate } = req.body || {};
+    const { sku, newPrice, targetRate, vat } = req.body || {};
+    const includeVat = vat === true || vat === '1' || vat === 'true';
     const cache = priceDao.getPriceCacheBySku(sku);
     if (!cache) return res.status(404).json({ ok: false, message: `SKU ${sku} 不在价格缓存中,请先同步价格` });
     if (!cache.product_id) return res.status(400).json({ ok: false, message: '该商品缺少 product_id,无法改价' });
@@ -351,27 +617,33 @@ router.post('/admin/api/price-manage/price-update', async (req, res, next) => {
         targetRate: Number(targetRate),
         // 价格管理默认 OGL(2026-10-27 用户确认:后续订单均为 OGL 配送)
         tplIntegrationType: 'ozon_outsourced',
+        includeVat,
       };
       const suggested = suggestPrice({ ...base, rubCnyRate });
       if (suggested == null) {
-        return res.status(400).json({ ok: false, message: '目标定价需先维护采购价与重量' });
+        return res.status(400).json({ ok: false, message: '目标定价需先维护采购价与重量，或目标率高于可定价上限' });
       }
       // 与前端同口径:建议价向上取整到整数元
       const suggestedCeil = Math.ceil(suggested);
       if (Math.abs(price - suggestedCeil) > 0.05) {
-        // 硬切换(2026-12-14):旧客户端仍按不含电子服务费的旧公式算建议价。
-        // 识别出来给升级提示,避免用户误以为是普通价格漂移。
-        const legacySuggested = suggestPrice({ ...base, rubCnyRate: null });
-        const legacyCeil = legacySuggested != null ? Math.ceil(legacySuggested) : null;
-        if (legacyCeil != null && Math.abs(price - legacyCeil) <= 0.05 && legacyCeil !== suggestedCeil) {
-          logger.warn({ sku, targetRate, legacyCeil, suggestedCeil }, '[price-update] legacy suggestion rejected');
-          return res.status(400).json({
-            ok: false,
-            code: 'CLIENT_OUTDATED',
-            message: `客户端版本过旧(未含电子服务费),服务端建议价 ¥${suggestedCeil};请更新安卓 APP 后重试`,
-          });
+        if (!includeVat) {
+          // 硬切换(2026-12-14):旧客户端仍按不含电子服务费的旧公式算建议价。
+          // 识别出来给升级提示,避免用户误以为是普通价格漂移。
+          const legacySuggested = suggestPrice({ ...base, rubCnyRate: null, includeVat: false });
+          const legacyCeil = legacySuggested != null ? Math.ceil(legacySuggested) : null;
+          if (legacyCeil != null && Math.abs(price - legacyCeil) <= 0.05 && legacyCeil !== suggestedCeil) {
+            logger.warn({ sku, targetRate, legacyCeil, suggestedCeil }, '[price-update] legacy suggestion rejected');
+            return res.status(400).json({
+              ok: false,
+              code: 'CLIENT_OUTDATED',
+              message: `客户端版本过旧(未含电子服务费),服务端建议价 ¥${suggestedCeil};请更新安卓 APP 后重试`,
+            });
+          }
         }
-        return res.status(400).json({ ok: false, message: `新价与服务端建议价不一致(建议 ¥${suggestedCeil}),请刷新后重试` });
+        return res.status(400).json({
+          ok: false,
+          message: `新价与服务端建议价不一致(建议 ¥${suggestedCeil}${includeVat ? '(含VAT)' : ''}),请刷新后重试`,
+        });
       }
       source = 'target';
     }

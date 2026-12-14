@@ -5,24 +5,26 @@
 //        → 服务端按共享公式算利润/利润率 → 目标成本利润率反推建议价 → 单品改价(限频/日志/30s回读)
 // 口径唯一来源:后端 profit-estimator.js + pricing-preview.js(2026-12-14);
 // 页面只渲染列表 SQL 字段与 /price-manage/preview 结果,不再保留本地佣金/配送/服务费公式。
-import { ref, onMounted } from 'vue';
+import { ref, reactive, onMounted } from 'vue';
 import {
-  syncPrices, getPriceStores, getPriceList, getPriceSummary, previewPricing,
+  syncPrices, getPriceStores, getPriceList, getPriceSummary, previewPricing, batchPriceChange,
   setSkuCustoms, getSkuOrders, getSkuPriceWatch, enqueueSkuPriceWatch, getSkuPriceWatchTasks, updatePrice,
 } from '../api/price-manage.js';
 import { getStores } from '../api/stores.js';
 import { useToast } from '../components/useToast.js';
 import { useConfirmStore } from '../stores/confirm.js';
 import AppPager from '../components/AppPager.vue';
+import AppModal from '../components/AppModal.vue';
 
 const { show } = useToast();
 const confirmStore = useConfirmStore();
 
-const TARGET_RATES = [50, 60, 70, 80, 90, 100, 110, 120, 140, 160, 180, 200]; // 按成本利润率定价选项(%,与H5对齐)
-const DEFAULT_TARGET_RATE = 100;             // 默认选中 100%
+// VAT 口径:成本=采购+VAT(售价×22%),成本利润率分母为含税成本(2026-12-14)
+const TARGET_RATES = [10, 15, 20, 25, 30, 35, 40, 45, 50, 60, 70, 80];
+const DEFAULT_TARGET_RATE = 40;
 
 const SORTS = [
-  { key: 'profitRateCost', label: '成本利润率' },
+  { key: 'profitRateCost', label: '含税成本利润率' },
   { key: 'profitRateSale', label: '销售利润率' },
   { key: 'profit', label: '当前利润' },
   { key: 'price', label: '售价' },
@@ -120,6 +122,7 @@ async function loadList() {
       dir: sortDir.value,
       page: pager.value.current,
       pageSize: pager.value.pageSize,
+      vat: 1,
     });
     rows.value = data.items || [];
     pager.value.total = data.total || 0;
@@ -148,6 +151,7 @@ async function loadPreview() {
         listingPrice: r.price,
       })),
       tplIntegrationType: 'ozon_outsourced',
+      includeVat: true,
     });
     if (seq !== previewSeq) return; // 过期响应
     const map = {};
@@ -165,7 +169,7 @@ async function loadPreview() {
 
 async function loadSummary() {
   try {
-    summary.value = await getPriceSummary();
+    summary.value = await getPriceSummary({ vat: 1 });
   } catch { /* 统计条失败不阻塞 */ }
 }
 
@@ -394,6 +398,8 @@ function currentBreakdown(row) {
     commission: Number(row.commission_cny) || 0,
     delivery: row.delivery_cny != null ? Number(row.delivery_cny) : 0,
     serviceFee: Number(row.service_fee_cny) || 0,
+    vat: Number(row.vat_cny) || 0,
+    costWithVat: row.cost_with_vat_cny != null ? Number(row.cost_with_vat_cny) : null,
     profit: Number(row.profit_cny) || 0,
     saleRate: row.profit_rate_sale,
     costRate: row.profit_rate_cost,
@@ -409,6 +415,8 @@ function adjustedProfit(row) {
     commission: s.commission,
     delivery: s.delivery,
     serviceFee: s.serviceFee,
+    vat: s.vat,
+    costWithVat: s.costWithVat,
     profit: s.profit,
     saleRate: s.profitRateSale,
     costRate: s.profitRateCost,
@@ -423,9 +431,11 @@ function breakdownRows(bd) {
     { k: 'ozon佣金', v: fmtMoney(bd.commission) },
     { k: '国际物流费', v: fmtMoney(bd.delivery) },
     { k: '电子服务费', v: fmtMoney(bd.serviceFee) },
+    { k: 'VAT(估)', v: fmtMoney(bd.vat) },
+    { k: '含税成本', v: fmtMoney(bd.costWithVat) },
     { k: '利润', v: fmtMoney(bd.profit), cls: rateClass(bd.profit) },
     { k: '销售利润率', v: fmtRate(bd.saleRate), cls: rateClass(bd.saleRate) },
-    { k: '成本利润率', v: fmtRate(bd.costRate), cls: rateClass(bd.costRate) },
+    { k: '成本利润率(含VAT)', v: fmtRate(bd.costRate), cls: rateClass(bd.costRate) },
   ];
 }
 
@@ -465,7 +475,7 @@ async function applyTargetPrice(row) {
   }))) return;
   updatingSku.value = row.sku;
   try {
-    await updatePrice({ sku: row.sku, newPrice, targetRate: rate / 100 });
+    await updatePrice({ sku: row.sku, newPrice, targetRate: rate / 100, vat: true });
     show('改价已提交,30秒后自动回读校准', 'success');
     row.price = newPrice;
     row.old_price = Math.round(newPrice * 2 * 100) / 100;
@@ -474,6 +484,112 @@ async function applyTargetPrice(row) {
     show(e.message || '改价失败', 'error');
   } finally {
     updatingSku.value = '';
+  }
+}
+
+// ── 批量改价(按当前筛选) ──
+const batch = reactive({
+  open: false,
+  targetRate: DEFAULT_TARGET_RATE,
+  loading: false,
+  applying: false,
+  error: '',
+  data: null,
+  result: null,
+});
+
+function currentFilterPayload() {
+  return {
+    storeId: activeStoreId.value || undefined,
+    keyword: filters.value.keyword || undefined,
+    purchaseSet: filters.value.purchaseSet || undefined,
+    weightSet: filters.value.weightSet || undefined,
+    profitRateMin: filters.value.profitRateMin || undefined,
+    profitRateMax: filters.value.profitRateMax || undefined,
+    hasSales: filters.value.hasSales || undefined,
+    lastOrderRange: filters.value.lastOrderRange || undefined,
+  };
+}
+
+async function loadBatchPreview() {
+  batch.loading = true;
+  batch.error = '';
+  batch.result = null;
+  try {
+    batch.data = await batchPriceChange({
+      filters: currentFilterPayload(),
+      targetRate: batch.targetRate / 100,
+      dryRun: true,
+    });
+  } catch (e) {
+    batch.data = null;
+    batch.error = e.message || '批量预览失败';
+  } finally {
+    batch.loading = false;
+  }
+}
+
+function openBatch() {
+  batch.open = true;
+  batch.result = null;
+  batch.targetRate = DEFAULT_TARGET_RATE;
+  loadBatchPreview();
+}
+
+function closeBatch() {
+  if (batch.applying) return;
+  batch.open = false;
+}
+
+function onBatchRateChange() {
+  batch.result = null;
+  loadBatchPreview();
+}
+
+function batchUpdateCount() {
+  return (batch.data?.items || []).filter((it) => it.action === 'update').length;
+}
+
+function batchSkipCount() {
+  return (batch.data?.items || []).filter((it) => it.action === 'skip').length;
+}
+const BATCH_REASON_CN = {
+  no_purchase: '无采购价',
+  no_weight: '无重量',
+  no_product_id: '缺 product_id',
+  no_change: '价格无变化',
+  no_solution: '无法按目标率定价',
+  rate_limited: '1 小时改价 ≥10 次',
+  store_not_found: '店铺不存在',
+  ozon_call_failed: 'Ozon 调用失败',
+};
+function batchReasonText(reason) {
+  return BATCH_REASON_CN[reason] || reason || '';
+}
+
+async function applyBatch() {
+  if (batch.applying || !batch.data) return;
+  const n = batchUpdateCount();
+  if (n <= 0) return;
+  if (!(await confirmStore.ask({
+    message: `确认按当前筛选批量改价?\n将修改 ${n} 个 SKU,目标含 VAT 成本利润率 ${batch.targetRate}%。\n只影响后续新订单,已下单包裹价格不变。`,
+    confirmText: '确认批量改价',
+  }))) return;
+  batch.applying = true;
+  batch.error = '';
+  try {
+    batch.result = await batchPriceChange({
+      filters: currentFilterPayload(),
+      targetRate: batch.targetRate / 100,
+      dryRun: false,
+      confirm: true,
+    });
+    show(`批量改价完成:成功 ${batch.result.updated},失败 ${batch.result.failed},跳过 ${batch.result.skipped}`, batch.result.failed ? 'error' : 'success');
+    await refreshAll();
+  } catch (e) {
+    batch.error = e.message || '批量改价失败';
+  } finally {
+    batch.applying = false;
   }
 }
 
@@ -686,6 +802,10 @@ onMounted(async () => {
         <svg class="btn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.61-3.88M13.5 2.5v3h-3"/></svg>
         刷新
       </button>
+      <button class="btn" :disabled="loading" @click="openBatch" title="按当前筛选条件批量预览并改价(含 VAT 成本口径)">
+        <svg class="btn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h7"/></svg>
+        批量改价
+      </button>
       <button class="btn btn-primary" :disabled="syncing" @click="syncNow">
         <svg class="btn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.61-3.88M13.5 2.5v3h-3"/></svg>
         {{ syncing ? '同步中…' : '同步 Ozon 价格' }}
@@ -697,7 +817,7 @@ onMounted(async () => {
       <span class="sum-item">商品 <b>{{ summary.total }}</b></span>
       <span class="sum-item">已设采购价 <b>{{ summary.purchaseSet }}</b></span>
       <span class="sum-item">已设重量 <b>{{ summary.weightSet }}</b></span>
-      <span class="sum-item sum-warn">成本利润率&lt;20% <b>{{ summary.lowProfit }}</b></span>
+      <span class="sum-item sum-warn">含税成本率&lt;20% <b>{{ summary.lowProfit }}</b></span>
     </div>
 
     <!-- 筛选/排序栏 -->
@@ -725,7 +845,7 @@ onMounted(async () => {
         <option value="over14">14天以前</option>
       </select>
       <span class="rate-range">
-        成本率 <input v-model="filters.profitRateMin" class="input input-narrow" placeholder="min" @change="onFilterChange" /> ~
+        含税成本率 <input v-model="filters.profitRateMin" class="input input-narrow" placeholder="min" @change="onFilterChange" /> ~
         <input v-model="filters.profitRateMax" class="input input-narrow" placeholder="max" @change="onFilterChange" /> %
       </span>
       <select v-model="sortKey" class="input" @change="onSortChange">
@@ -991,6 +1111,76 @@ onMounted(async () => {
       </table>
       <div v-if="loading" class="loading-mask"><SkeletonTable :rows="6" :cols="6" /></div>
     </div>
+
+    <!-- 批量改价(按当前筛选) -->
+    <AppModal :open="batch.open" title="批量改价（含 VAT 成本）" size="xl" @update:open="batch.open = $event">
+      <div class="batch-modal">
+        <div class="batch-top">
+          <span class="batch-hint">按当前筛选条件匹配全部 SKU；先预览，确认后才会提交 Ozon。单批上限 200 个。</span>
+          <label class="batch-rate">
+            目标含 VAT 成本利润率
+            <select v-model.number="batch.targetRate" class="input" @change="onBatchRateChange">
+              <option v-for="r in TARGET_RATES" :key="r" :value="r">{{ r }}%</option>
+            </select>
+          </label>
+        </div>
+        <div v-if="batch.loading" class="batch-loading">正在计算批量建议价…</div>
+        <div v-else-if="batch.error" class="batch-error">{{ batch.error }}</div>
+        <template v-else-if="batch.data">
+          <div class="batch-stats">
+            <span>匹配 <b>{{ batch.data.matched }}</b> 个 SKU</span>
+            <span>可改价 <b>{{ batchUpdateCount() }}</b></span>
+            <span>跳过 <b>{{ batchSkipCount() }}</b></span>
+            <span v-if="batch.data.matched > batch.data.limit" class="batch-error">超过单批上限，请缩小筛选范围</span>
+          </div>
+          <div class="batch-table-wrap">
+            <table class="batch-table">
+              <thead>
+                <tr>
+                  <th>SKU</th>
+                  <th>现价</th>
+                  <th>建议价</th>
+                  <th>涨幅</th>
+                  <th>当前含税成本率</th>
+                  <th>调整后含税成本率</th>
+                  <th>状态</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="it in batch.data.items" :key="it.sku">
+                  <td class="mono">{{ it.sku }}</td>
+                  <td>{{ fmtMoney(it.price) }}</td>
+                  <td>{{ it.suggestedPrice != null ? fmtMoney(it.suggestedPrice) : '—' }}</td>
+                  <td :class="it.increasePct > 0 ? 'profit-neg' : 'profit-pos'">{{ it.increasePct != null ? (it.increasePct > 0 ? '+' : '') + it.increasePct.toFixed(2) + '%' : '—' }}</td>
+                  <td>{{ fmtRate(it.currentRateCost) }}</td>
+                  <td>{{ fmtRate(it.newRateCost) }}</td>
+                  <td>
+                    <span v-if="it.action === 'update'" class="batch-ok">可改价</span>
+                    <span v-else class="batch-skip" :title="batchReasonText(it.skipReason)">跳过：{{ batchReasonText(it.skipReason) }}</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-if="batch.data.matched <= batch.data.limit" class="batch-actions">
+            <button class="btn btn-primary" :disabled="batch.applying || batchUpdateCount() === 0" @click="applyBatch">
+              {{ batch.applying ? '执行中…' : `确认改价（${batchUpdateCount()} 个）` }}
+            </button>
+            <span class="batch-hint">执行后将按建议价更新 Ozon，并写入价格变更日志。</span>
+          </div>
+        </template>
+        <div v-else class="batch-loading">暂无匹配数据</div>
+
+        <div v-if="batch.result" class="batch-result">
+          <b>执行结果</b>：成功 {{ batch.result.updated }}，失败 {{ batch.result.failed }}，跳过 {{ batch.result.skipped }}
+          <div v-if="batch.result.items?.some((x) => x.status !== 'updated')" class="batch-fails">
+            <div v-for="it in batch.result.items.filter((x) => x.status !== 'updated')" :key="it.sku">
+              {{ it.sku }} · {{ it.status === 'failed' ? '失败' : '跳过' }} · {{ it.reason || '' }}
+            </div>
+          </div>
+        </div>
+      </div>
+    </AppModal>
 
     <!-- 分页 -->
     <div class="pm-footer">
@@ -1305,6 +1495,26 @@ a.prod-name:hover { color: #4338ca; text-decoration: underline; }
 
 .empty-tip { text-align: center; padding: 40px 0; color: var(--text-secondary, #9ca3af); }
 .loading-mask { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(255,255,255,0.6); font-size: 13px; color: var(--text-secondary, #6b7280); }
+
+
+/* 批量改价弹窗 */
+.batch-modal { display: flex; flex-direction: column; gap: 12px; }
+.batch-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.batch-hint { font-size: 12px; color: var(--text-secondary, #6b7280); }
+.batch-rate { font-size: 13px; display: inline-flex; align-items: center; gap: 6px; }
+.batch-loading { padding: 24px 0; text-align: center; color: var(--text-secondary, #6b7280); }
+.batch-error { color: #dc2626; font-size: 13px; }
+.batch-stats { display: flex; gap: 18px; font-size: 13px; color: var(--text-secondary, #4b5563); }
+.batch-table-wrap { max-height: 52vh; overflow: auto; border: 1px solid var(--border, #e5e7eb); border-radius: 6px; }
+.batch-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.batch-table th, .batch-table td { padding: 6px 8px; border-bottom: 1px solid var(--border, #f0f1f3); text-align: right; white-space: nowrap; }
+.batch-table th:first-child, .batch-table td:first-child { text-align: left; }
+.batch-table thead th { position: sticky; top: 0; background: var(--bg-card, #fff); z-index: 1; }
+.batch-ok { color: #16a34a; }
+.batch-skip { color: #b45309; }
+.batch-actions { display: flex; align-items: center; gap: 12px; }
+.batch-result { padding: 10px 12px; border-radius: 6px; background: var(--bg-subtle, #f8fafc); font-size: 13px; }
+.batch-fails { margin-top: 6px; max-height: 120px; overflow: auto; color: #b45309; font-size: 12px; }
 
 /* 底部 */
 .pm-footer {

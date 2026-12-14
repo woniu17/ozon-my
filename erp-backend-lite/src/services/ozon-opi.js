@@ -955,15 +955,26 @@ export function productInfoPricesV5(store, { cursor, visibility = 'ALL', limit =
 export function productImportPrices(store, { productId, price, oldPrice, minPrice, currencyCode = 'CNY' }) {
   if (!productId) throw new Error('product_id 不能为空');
   if (!(Number(price) > 0)) throw new Error('price 必须为正数');
-  return call(store, '/v1/product/import/prices', {
-    prices: [{
+  return productImportPricesBatch(store, [{ productId, price, oldPrice, minPrice, currencyCode }]);
+}
+
+/** 批量改价(2026-12-14):Ozon /v1/product/import/prices 单请求 prices ≤1000 */
+export function productImportPricesBatch(store, items) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) throw new Error('prices 不能为空');
+  if (list.length > 1000) throw new Error('单次改价最多 1000 条');
+  const prices = list.map(({ productId, price, oldPrice, minPrice, currencyCode = 'CNY' }) => {
+    if (!productId) throw new Error('product_id 不能为空');
+    if (!(Number(price) > 0)) throw new Error('price 必须为正数');
+    return {
       product_id: Number(productId),
       price: String(price),
       old_price: String(oldPrice ?? 0),
       min_price: String(minPrice ?? price),
       currency_code: currencyCode,
-    }],
+    };
   });
+  return call(store, '/v1/product/import/prices', { prices });
 }
 
 // ── 商品归档任务(2026-08)─────────────────────────────────────

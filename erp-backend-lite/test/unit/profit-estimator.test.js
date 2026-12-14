@@ -77,6 +77,46 @@ test('电子服务费上下限', () => {
   near(estimateOglElectronicFeeCny({ valueCny: 10000, rubCnyRate: 0.08 }), 16);
 });
 
+test('VAT 口径建议价往返:含税成本利润率与目标一致', () => {
+  const purchase = 30;
+  const weightG = 200;
+  const targetRate = 0.4;
+  const rubCnyRate = 0.08;
+  const suggested = suggestPrice({
+    purchaseCny: purchase,
+    weightG,
+    targetRate,
+    tplIntegrationType: 'ozon_outsourced',
+    rubCnyRate,
+    includeVat: true,
+  });
+  assert.ok(suggested > 0);
+  const vat = Math.round(suggested * 0.22 * 100) / 100;
+  const costWithVat = purchase + vat;
+  const r = estimateProfit({
+    amountCny: suggested,
+    purchaseCny: purchase,
+    weightG,
+    tplIntegrationType: 'ozon_outsourced',
+    rubCnyRate,
+  });
+  const profit = r.profit - vat;
+  const rate = profit / costWithVat;
+  assert.ok(Math.abs(rate - targetRate) < 0.01, `expected ~${targetRate}, got ${rate}`);
+});
+
+test('VAT 口径目标率过高(分母<=0)返回 null', () => {
+  const r = suggestPrice({
+    purchaseCny: 30,
+    weightG: 200,
+    targetRate: 2.9,
+    tplIntegrationType: 'ozon_outsourced',
+    rubCnyRate: 0.08,
+    includeVat: true,
+  });
+  assert.equal(r, null);
+});
+
 test('OGL 越界回退 ABT,但电子服务费仍扣', () => {
   const r = estimateProfit({
     amountCny: 30000, // > 22525 上限

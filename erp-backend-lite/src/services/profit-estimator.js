@@ -27,6 +27,9 @@ export {
 };
 
 export const DEFAULT_COMMISSION_RATE = 0.16;
+// 俄罗斯 VAT(2026-12 确认口径):平台从销售额毛扣 22%,成本 = 采购 + VAT。
+// 仅价格管理显式 includeVat 时使用,其他客户端保持非 VAT 公式。
+export const VAT_RATE = 0.22;
 // ABT Economy Extra Small 线性公式(legacy,非 OGL 配送兜底)
 export const DELIVERY_BASE_CNY = 3.37;
 export const DELIVERY_PER_G_CNY = 0.0281;
@@ -126,7 +129,9 @@ export function estimateProfit({ amountCny, purchaseCny, weightG, deliveryMethod
  * @param {string} [p.deliveryMethodName]
  * @param {string} [p.tplIntegrationType] 价格管理默认传 'ozon_outsourced' 强制 OGL
  * @param {number|null} [p.rubCnyRate] RUB→CNY 汇率(1 RUB = rate CNY)
- * @returns {number|null} 建议价(CNY,保留2位);参数缺失返回 null
+ * @param {boolean} [p.includeVat] VAT 口径:VAT=售价×22%,成本=采购+VAT;
+ *   目标利润率分母含 VAT,反推分母 = 1 − 22% − 佣金率 − 22%×r
+ * @returns {number|null} 建议价(CNY,保留2位);参数缺失/无解返回 null
  */
 export function suggestPrice({
   purchaseCny,
@@ -136,6 +141,7 @@ export function suggestPrice({
   deliveryMethodName,
   tplIntegrationType,
   rubCnyRate = null,
+  includeVat = false,
 }) {
   const purchase = Number(purchaseCny);
   const w = Number(weightG);
@@ -143,7 +149,12 @@ export function suggestPrice({
   if (!Number.isFinite(purchase) || purchase <= 0) return null;
   if (!Number.isFinite(w) || w <= 0) return null;
   if (!Number.isFinite(r)) return null;
-  const denom = 1 - commissionRate;
+  // VAT 口径:利润 = (1-v-c)P − 配送 − 电子费 − 采购;目标利润 = r×(采购+vP)
+  // => P[(1-v-c) − v×r] = 采购×(1+r) + 配送 + 电子费
+  const denom = includeVat
+    ? 1 - VAT_RATE - commissionRate - VAT_RATE * r
+    : 1 - commissionRate;
+  if (!(denom > 1e-9)) return null;
   const ogl = isOglDelivery(deliveryMethodName, tplIntegrationType);
   const serviceFeeFor = (price) =>
     ogl ? estimateOglElectronicFeeCny({ valueCny: price, rubCnyRate }) : null;
@@ -166,5 +177,5 @@ export function suggestPrice({
   }
 
   const delivery = DELIVERY_BASE_CNY + DELIVERY_PER_G_CNY * w;
-  return round2((purchase * (1 + r) + delivery) / (1 - commissionRate));
+  return round2((purchase * (1 + r) + delivery) / denom);
 }

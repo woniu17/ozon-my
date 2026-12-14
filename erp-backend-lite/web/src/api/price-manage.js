@@ -16,9 +16,9 @@ export function getPriceList(params) {
   return request('/admin/api/price-manage/list' + buildQueryStr(params));
 }
 
-// 顶部统计条
-export function getPriceSummary() {
-  return request('/admin/api/price-manage/summary');
+// 顶部统计条(params: { vat: 1 })
+export function getPriceSummary(params) {
+  return request('/admin/api/price-manage/summary' + buildQueryStr(params));
 }
 
 // 维护采购价/重量
@@ -62,6 +62,11 @@ export function getSkusInfo(skus) {
 //         deliveryMethodName?, tplIntegrationType? }
 export function previewPricing(body) {
   return request('/admin/api/price-manage/preview', { method: 'POST', body });
+}
+
+// 筛选批量改价(dryRun=true 仅预览;执行需 dryRun=false + confirm=true)
+export function batchPriceChange(body) {
+  return request('/admin/api/price-manage/batch-price-change', { method: 'POST', body });
 }
 
 // query string(跳过空值,与 request.js buildQuery 同规则)
