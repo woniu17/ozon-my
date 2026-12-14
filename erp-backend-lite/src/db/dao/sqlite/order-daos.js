@@ -774,7 +774,7 @@ function upsertRfbsReturns(storeId, returns) {
         return_at = NULL,
         operate_status = CASE
           WHEN operate_status = 'returned' AND delivered_at IS NOT NULL
-               AND id IN (SELECT package_id FROM op_accrual WHERE type_id = 67) THEN 'settled'
+               AND ${settledAccrualExistsSql('op_package.id')} THEN 'settled'
           WHEN operate_status = 'returned' AND delivered_at IS NOT NULL THEN 'signed'
           WHEN operate_status = 'returned' THEN 'delivering'
           ELSE operate_status END,
@@ -2354,8 +2354,27 @@ function unlinkPurchase(purchaseOrderId, packageId) {
   });
 }
 
-/** 应计同步后推进(2026-11):已签收(signed)且应计含国际配送67 → 已成功(settled)
- *  由应计同步链路(by-day 定时/手动/单订单)每轮完成后调用,幂等。
+/** 结算应计是否完整(2026-12-14):按配送方式分流
+ *  非 OGL:国际配送 type 67(RfbsGlobalDelivery)
+ *  OGL:国际配送 type 100(OzonGlobalLogisticsDelivery) + 销售佣金 type 69 已入账(负数)
+ *       type 69 为 0 时佣金尚未入账,此时按真实口径结算会少扣佣金、利润虚高。
+ *  @param {string} pkgIdExpr 包裹 id 表达式(如 'op_package.id' / 'p.id')
+ */
+function settledAccrualExistsSql(pkgIdExpr) {
+  return `(
+    EXISTS (SELECT 1 FROM op_accrual a WHERE a.package_id = ${pkgIdExpr} AND a.type_id = 67)
+    OR EXISTS (
+      SELECT 1 FROM op_package p2 JOIN op_ozon_order o2 ON o2.id = p2.ozon_order_id
+      WHERE p2.id = ${pkgIdExpr}
+        AND o2.tpl_integration_type = 'ozon_outsourced'
+        AND EXISTS (SELECT 1 FROM op_accrual a2 WHERE a2.package_id = p2.id AND a2.type_id = 100)
+        AND EXISTS (SELECT 1 FROM op_accrual a3 WHERE a3.package_id = p2.id AND a3.type_id = 69 AND a3.amount < 0)
+    )
+  )`;
+}
+
+/** 应计同步后推进(2026-11;2026-12-14 支持 OGL):
+ *  已签收(signed)且应计完整 → 已成功(settled);退货单不推进。幂等。
  */
 function advanceSettledPackages() {
   const now = nowIso();
@@ -2365,7 +2384,8 @@ function advanceSettledPackages() {
           SET operate_status = CASE WHEN operate_status = 'signed' THEN 'settled' ELSE operate_status END,
               gmt_modified = ?
         WHERE operate_status = 'signed'
-          AND id IN (SELECT package_id FROM op_accrual WHERE type_id = 67)`
+          AND is_returned = 0
+          AND ${settledAccrualExistsSql('op_package.id')}`
     )
     .run(now).changes;
 }

@@ -20,6 +20,7 @@ export const ACCRUAL_TYPE_CN = {
   32: '物流',
   29: '尾程配送',
   45: '取货点退货',
+  100: 'OGL 国际配送',
   123: '平台连接服务',
   122: '中介服务',
   10: '赔付',
@@ -134,12 +135,23 @@ export function findPendingAccrualPostings(storeId, limit = 400) {
            -- 'T'(84) > ' '(32) 恒成立,导致 < 恒为 false,重试间隔被拉长到 24~48h。
            -- 用 datetime() 包裹 ISO 列统一格式后再比较。
            OR (p.accrual_total IS NULL AND datetime(p.accrual_synced_at) < datetime('now', '-24 hours'))
-           -- 3) 拉到过应计但缺关键类型(type 66 代理佣金/67 国际配送)
+           -- 3) 拉到过应计但缺关键类型(按配送方式分流,2026-12-14)
+           --    非 OGL:缺 66 代理佣金/67 国际配送(66 非必收,67 为硬条件)
+           --    OGL:缺 100 OGL 国际配送,或 69 销售佣金尚未入账(金额仍为 0)
            --    Ozon 应计分批返回,首次可能只返回 SaleCommission,需重拉补全
            --    不受 24h 限制:只要缺关键类型就重拉,确保应计完整
            OR (
              p.accrual_total IS NOT NULL
-             AND p.id NOT IN (SELECT package_id FROM op_accrual WHERE type_id IN (66, 67))
+             AND (
+               (COALESCE(o.tpl_integration_type, '') = 'ozon_outsourced'
+                 AND (
+                   NOT EXISTS (SELECT 1 FROM op_accrual a WHERE a.package_id = p.id AND a.type_id = 100)
+                   OR NOT EXISTS (SELECT 1 FROM op_accrual a WHERE a.package_id = p.id AND a.type_id = 69 AND a.amount < 0)
+                 ))
+               OR
+               (COALESCE(o.tpl_integration_type, '') <> 'ozon_outsourced'
+                 AND p.id NOT IN (SELECT package_id FROM op_accrual WHERE type_id IN (66, 67)))
+             )
            )
          )
          AND datetime(o.in_process_at) > datetime('now', '-365 days')

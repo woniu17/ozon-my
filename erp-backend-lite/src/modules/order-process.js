@@ -309,7 +309,8 @@ function enrichListData(data) {
 // 应计类型分组常量(列表金额列拆分:销售佣金/国际配送/其它[含代理佣金])
 const TYPE_AGENT_FEE = 66;   // RfbsGlobalAgentFee 代理佣金(2026-09-18 起并入其它费用展示)
 const TYPE_SALE_FEE = 69;    // SaleCommission 销售佣金
-const TYPE_DELIVERY = 67;    // RfbsGlobalDelivery 国际配送
+const TYPE_DELIVERY = 67;    // RfbsGlobalDelivery 非 OGL 国际配送
+const TYPE_OGL_DELIVERY = 100; // OzonGlobalLogisticsDelivery OGL 国际配送(2026-12-14)
 
 /** 为一批包裹构建应计 CNY 分组(列表行注入 pkg.accrual)
  *  typeSums: getAccrualTypeSumsByPackageIds 结果(RUB)
@@ -336,10 +337,11 @@ function buildAccrualBreakdown(packages, typeSums, rate) {
     const m = byPkg.get(pkg.id) || new Map();
     const agentRub = m.get(TYPE_AGENT_FEE) || 0;
     const saleFeeRub = m.get(TYPE_SALE_FEE) || 0;
-    const deliveryRub = m.get(TYPE_DELIVERY) || 0;
+    // 国际配送:非 OGL 用 67;OGL 用 100(2026-12-14)
+    const deliveryRub = (m.get(TYPE_DELIVERY) || 0) + (m.get(TYPE_OGL_DELIVERY) || 0);
     const totalRub = Number(pkg.accrualTotal) || 0;
     const saleRub = Number(pkg.accrualSaleTotal) || 0;
-    // 其它费用 = 应计合计 − 销售佣金(69) − 国际配送(67);代理佣金(66)并入其它展示
+    // 其它费用 = 应计合计 − 销售佣金(69) − 国际配送(67+100);代理佣金(66)并入其它展示
     const othersRub = round2(totalRub - saleFeeRub - deliveryRub);
     // 由实际配送费(CNY)反推商品重量(整数 g)
     // OGL(Доставка Ozon курьеру):按价值档分段反解(同一价值档小/大两组试算取一致)

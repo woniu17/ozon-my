@@ -46,7 +46,8 @@ const AGG_LIMIT = 20000;     // 聚合行数上限(防极端场景阻塞 event l
 
 const TYPE_AGENT_FEE = 66;
 const TYPE_SALE_FEE = 69;
-const TYPE_DELIVERY = 67;
+const TYPE_DELIVERY = 67;       // 非 OGL 国际配送
+const TYPE_OGL_DELIVERY = 100;  // OGL 国际配送(2026-12-14)
 
 const round2 = (n) => Math.round(n * 100) / 100;
 
@@ -189,7 +190,8 @@ function calcProfit(r, rate, weightG) {
 /** 真实口径应计 CNY 分组(对齐 buildAccrualBreakdown:69/67/其它=合计−69−67,66 并入其它) */
 function buildAccrualCny(typeMap, accrualTotal, accrualSaleTotal, rate) {
   const saleFeeRub = typeMap.get(TYPE_SALE_FEE) || 0;
-  const deliveryRub = typeMap.get(TYPE_DELIVERY) || 0;
+  // 国际配送:非 OGL 用 67;OGL 用 100(2026-12-14)
+  const deliveryRub = (typeMap.get(TYPE_DELIVERY) || 0) + (typeMap.get(TYPE_OGL_DELIVERY) || 0);
   const totalRub = Number(accrualTotal) || 0;
   const saleRub = Number(accrualSaleTotal) || 0;
   const othersRub = round2(totalRub - saleFeeRub - deliveryRub);
