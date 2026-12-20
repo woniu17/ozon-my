@@ -101,7 +101,7 @@
           <image v-if="it.picUrl" class="prod-img" :src="it.picUrl" mode="aspectFill" lazy-load @click.stop="previewImg(pkg, it)" />
           <view v-else class="prod-img"></view>
           <view class="prod-main">
-            <view class="prod-title">{{ it.title || '—' }}</view>
+            <view class="prod-title">{{ it.customAlias || it.title || '—' }}</view>
             <view class="prod-sub">
               <text v-if="it.sku" class="sku" @click.stop="searchBySku(it.sku)">{{ it.sku }}</text>
               <text class="qty" :class="{ 'qty-multi': (Number(it.quantity) || 0) > 1 }">×{{ it.quantity }}</text>

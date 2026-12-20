@@ -179,7 +179,9 @@ class OrderAdapter(private val callbacks: Callbacks) : RecyclerView.Adapter<Orde
                 oProdContainer.addView(emptyText("—"))
             } else {
                 for (it in items) {
-                    oProdContainer.addView(buildProductRow(it.picUrl, it.title, it.sku, it.offerId, it.price, it.quantity, it.sku))
+                    // 列表商品名优先显示本系统别名(2026-12-20,订单详情可设置)
+                    val displayTitle = it.customAlias?.takeIf { alias -> alias.isNotBlank() } ?: it.title
+                    oProdContainer.addView(buildProductRow(it.picUrl, displayTitle, it.sku, it.offerId, it.price, it.quantity, it.sku))
                 }
             }
 

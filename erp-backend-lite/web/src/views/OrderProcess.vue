@@ -4014,8 +4014,8 @@ onUnmounted(() => {
                   <img class="img-preview" :src="it.picUrl" referrerpolicy="no-referrer" loading="lazy" alt="" />
                 </div>
                 <div class="product-main">
-                  <a v-if="it.pdpUrl" :href="it.pdpUrl" target="_blank" rel="noopener" class="product-title" :title="it.title || ''">{{ clip30(it.title) || '—' }}</a>
-                  <div v-else class="product-title">{{ clip30(it.title) || '—' }}</div>
+                  <a v-if="it.pdpUrl" :href="it.pdpUrl" target="_blank" rel="noopener" class="product-title" :title="it.title || ''">{{ clip30(it.customAlias || it.title) || '—' }}</a>
+                  <div v-else class="product-title">{{ clip30(it.customAlias || it.title) || '—' }}</div>
                   <div class="product-sub" v-if="it.sku">SKU：<a class="order-link sku-link" href="javascript:void(0)" title="点击全局搜索该 SKU 的相关订单(跨所有状态,精确匹配)" @click.stop="searchBySku(it.sku)">{{ it.sku }}</a>
                     <button class="copy-btn" title="复制SKU" @click.stop="copyText(it.sku, 'SKU')">
                       <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
