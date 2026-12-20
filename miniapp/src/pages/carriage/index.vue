@@ -1540,7 +1540,12 @@ async function onSavePostings() {
   const manualCurrent = detail.postings.filter((p) => p.source === 'manual');
   if (!ozonNumbers.length && !manualCurrent.length) {
     toast('发运至少保留 1 个货件,如需清空请取消发运');
-    return;
+    return false;
+  }
+  // 2026-12-20:确认发运后 Ozon 不再允许 set-postings(400 INCORRECT_CARRIAGE_STATUS),仅 new 状态可保存
+  if (!postingsEditable.value) {
+    toast('该发运单已确认,Ozon 不允许再调整货件组成,请刷新查看最新货件列表');
+    return false;
   }
   editPostings.saving = true;
   try {
@@ -1570,8 +1575,14 @@ async function onSavePostings() {
     editPostings.dirty = false;
     await loadPostings();
     await loadCarriages();
+    return true;
   } catch (err) {
-    toast(err.message || '保存货件失败');
+    const msg = err.message || '保存货件失败';
+    // 状态可能已被其他端确认:把 OPI 原始错误翻译成可操作提示
+    toast(/INCORRECT_CARRIAGE_STATUS/.test(msg)
+      ? '该发运单已确认,Ozon 不允许再调整货件组成,请刷新后查看最新货件列表'
+      : msg);
+    return false;
   } finally {
     editPostings.saving = false;
   }
@@ -1584,21 +1595,34 @@ async function onApprove() {
     toast('该发运需先保存快递员联系方式(联系电话+取件地址),再确认发运');
     return;
   }
+  // 2026-12-20:Ozon 仅在 new 状态允许 set-postings;确认后未保存的货件改动将无法再提交。
+  // 有改动时先自动保存货件,保存失败则中止确认。
+  const hasDirtyPostings = editPostings.dirty;
   const confirmed = await new Promise((resolve) => {
     uni.showModal({
       title: '确认发运',
-      content: `确认发运 #${detail.carriageId}?\n确认后发运进入「已生成」状态,后续可打印面单/货位标签。`,
+      content: `确认发运 #${detail.carriageId}?\n确认后发运进入「已生成」状态,后续可打印面单/货位标签。`
+        + (hasDirtyPostings ? '\n\n当前有未保存的货件改动,将先保存货件再确认发运。' : ''),
       confirmText: '确认发运',
       success: (res) => resolve(res.confirm),
       fail: () => resolve(false),
     });
   });
   if (!confirmed) return;
+  if (hasDirtyPostings) {
+    const saved = await onSavePostings();
+    if (!saved) {
+      toast('货件保存失败,已取消确认发运');
+      return;
+    }
+  }
   detail.approving = true;
   try {
     await approveCarriage(detail.storeId, detail.carriageId, detail.containersCount || undefined);
     toast(`发运 #${detail.carriageId} 已确认`, 'success');
+    editPostings.dirty = false;
     await loadCarriageDetail();
+    await loadPostings();
     await loadCarriages();
   } catch (err) {
     toast(err.message || '确认发运失败');

@@ -980,17 +980,30 @@ async function onApprove() {
     show('该发运需先保存快递员联系方式(联系电话+取件地址),再确认发运', 'error');
     return;
   }
+  // 2026-12-20:Ozon 仅在 new 状态允许 set-postings;确认后未保存的货件改动将无法再提交。
+  // 有改动时先自动保存货件,保存失败则中止确认。
+  const hasDirtyPostings = editPostings.dirty;
   const ok = await confirmStore.ask({
     title: '确认发运',
-    message: `确认发运 #${detail.carriageId}?\n确认后发运进入「已生成」状态,后续可打印面单/货位标签。`,
+    message: `确认发运 #${detail.carriageId}?\n确认后发运进入「已生成」状态,后续可打印面单/货位标签。`
+      + (hasDirtyPostings ? '\n\n当前有未保存的货件改动,将先保存货件再确认发运。' : ''),
     confirmText: '确认发运',
   });
   if (!ok) return;
+  if (hasDirtyPostings) {
+    const saved = await onSavePostings();
+    if (!saved) {
+      show('货件保存失败,已取消确认发运', 'error');
+      return;
+    }
+  }
   detail.approving = true;
   try {
     await approveCarriage(storeId.value, detail.carriageId, detail.containersCount || undefined);
     show(`发运 #${detail.carriageId} 已确认`, 'success');
+    editPostings.dirty = false;
     await loadCarriageDetail(detail.carriage);
+    await loadPostings(detail.carriage);
     await loadCarriages();
   } catch (err) {
     show(err.message || String(err), 'error');
@@ -1290,7 +1303,13 @@ async function onSavePostings() {
   const manualCurrent = detail.postings.filter((p) => p.source === 'manual');
   if (!ozonNumbers.length && !manualCurrent.length) {
     show('发运至少保留 1 个货件,如需清空请取消发运', 'error');
-    return;
+    return false;
+  }
+  // 2026-12-20:确认发运后 Ozon 不再允许 set-postings(400 INCORRECT_CARRIAGE_STATUS),
+  // 仅 new 状态可全量保存;避免把 OPI 原始报错直接抛给用户。
+  if (!postingsEditable.value) {
+    show('该发运单已确认,Ozon 不允许再调整货件组成,请刷新查看最新货件列表', 'error');
+    return false;
   }
   editPostings.saving = true;
   try {
@@ -1320,8 +1339,14 @@ async function onSavePostings() {
     editPostings.dirty = false;
     await loadPostings(detail.carriage);
     await loadCarriages();
+    return true;
   } catch (err) {
-    show(err.message || String(err), 'error');
+    const msg = err.message || String(err);
+    // 状态可能已被其他端确认:把 OPI 原始错误翻译成可操作提示
+    show(/INCORRECT_CARRIAGE_STATUS/.test(msg)
+      ? '该发运单已确认,Ozon 不允许再调整货件组成,请刷新后查看最新货件列表'
+      : msg, 'error');
+    return false;
   } finally {
     editPostings.saving = false;
   }
