@@ -1488,7 +1488,7 @@ defineExpose({ refreshCurrent, listLoading });
             <th>发运 ID</th>
             <th>配送方式</th>
             <th>发运日期</th>
-            <th>状态</th>
+            <th class="col-status">状态</th>
             <th class="num">货件数</th>
             <th class="ops">操作</th>
           </tr>
@@ -1506,7 +1506,7 @@ defineExpose({ refreshCurrent, listLoading });
                 <span v-if="row.timeslot" class="row-sub">{{ row.timeslot }}</span>
               </td>
               <td>{{ row.departure_date || '—' }}</td>
-              <td><span class="status-tag create-tag">可创建</span></td>
+              <td class="col-status"><span class="status-tag create-tag">可创建</span></td>
               <td class="num count-link" title="查看待发运货件" @click="onViewPostings(row)">
                 {{ row.postings_count }}
                 <div v-if="row.deadline_24h_count" class="dl-badge">24h内 {{ row.deadline_24h_count }}</div>
@@ -1538,7 +1538,7 @@ defineExpose({ refreshCurrent, listLoading });
                 </span>
               </td>
               <td>{{ row.departure_date || '—' }}</td>
-              <td>
+              <td class="col-status">
                 <span class="status-tag">{{ row.status_label || carriageStatusLabel(row.status) }}</span>
                 <span v-if="row.postings_count" class="row-sub">{{ row.postings_count }} 个货件</span>
                 <span v-if="row.printed" class="row-sub printed-mark">已打印</span>
@@ -2239,25 +2239,26 @@ defineExpose({ refreshCurrent, listLoading });
       </div>
 
       <div class="candidate-head">
-        <span v-if="candidate.loading" class="field-hint">加载中…</span>
-        <span v-else-if="candidate.tab === 'self'" class="field-hint">
+        <span v-if="candidate.loading" class="field-hint candidate-head-hint">加载中…</span>
+        <span v-else-if="candidate.tab === 'self'" class="field-hint candidate-head-hint">
           本配送方式下可加入的待发运货件(共 {{ candidate.postings.length }} 个,已排除当前发运单中的货件);曾记录于其他发运单的会标注
         </span>
-        <span v-else class="field-hint">
+        <span v-else class="field-hint candidate-head-hint">
           已选 {{ candidate.sourceStoreIds.length }}/{{ candidateStores.length }} 家店铺的待发运货件(共 {{ candidate.postings.length }} 个),已排除当前发运中货件
         </span>
-        <div class="spacer"></div>
-        <span class="field-hint">已选 {{ selectedCount }} 个</span>
-        <button class="btn btn-ghost btn-sm" :disabled="candidate.loading || !candidate.postings.length" @click="selectAllCandidates">全选</button>
-        <button class="btn btn-ghost btn-sm" :disabled="candidate.loading || !candidate.postings.length" @click="invertCandidates">反选</button>
-        <button
-          class="btn btn-ghost btn-sm"
-          :disabled="candidate.loading"
-          @click="candidate.tab === 'self' ? loadSelfCandidates() : (candidate.tab === 'history' ? loadHistoryCandidates() : loadCrossCandidates())"
-        >刷新</button>
-        <button class="btn btn-primary btn-sm" :disabled="candidate.loading || candidate.saving" @click="onConfirmAddCandidates">
-          {{ candidate.saving ? '保存中…' : (detail.fromHistory ? '补记选中' : '加入选中') }}
-        </button>
+        <div class="candidate-head-actions">
+          <span class="field-hint">已选 {{ selectedCount }} 个</span>
+          <button class="btn btn-ghost btn-sm" :disabled="candidate.loading || !candidate.postings.length" @click="selectAllCandidates">全选</button>
+          <button class="btn btn-ghost btn-sm" :disabled="candidate.loading || !candidate.postings.length" @click="invertCandidates">反选</button>
+          <button
+            class="btn btn-ghost btn-sm"
+            :disabled="candidate.loading"
+            @click="candidate.tab === 'self' ? loadSelfCandidates() : (candidate.tab === 'history' ? loadHistoryCandidates() : loadCrossCandidates())"
+          >刷新</button>
+          <button class="btn btn-primary btn-sm" :disabled="candidate.loading || candidate.saving" @click="onConfirmAddCandidates">
+            {{ candidate.saving ? '保存中…' : (detail.fromHistory ? '补记选中' : '加入选中') }}
+          </button>
+        </div>
       </div>
       <div v-if="candidate.loading && !candidate.postings.length" class="list-empty">加载中…</div>
       <div v-else-if="!candidate.postings.length" class="list-empty">{{ candidate.tab === 'self' ? '没有待发运货件' : '没有符合筛选条件的待发运货件' }}</div>
@@ -2553,6 +2554,11 @@ defineExpose({ refreshCurrent, listLoading });
   font-size: 12px;
   background: #eef2ff;
   color: var(--primary);
+  white-space: nowrap;
+}
+/* 清单状态列:整列不换行,避免被货件数/操作列挤压成两行 */
+.carriage-table .col-status {
+  white-space: nowrap;
 }
 .create-tag {
   background: #ecfdf5;
@@ -2926,8 +2932,25 @@ defineExpose({ refreshCurrent, listLoading });
 .candidate-head {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
   margin-bottom: 10px;
+}
+/* 左侧说明文字可换行,右侧操作按钮组整体不压缩 */
+.candidate-head-hint {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.candidate-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+.candidate-head-actions .btn {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .candidate-table {
   min-width: 640px;
