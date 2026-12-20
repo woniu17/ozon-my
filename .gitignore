@@ -12,6 +12,8 @@ tmp*
 erp-backend-lite/src/public/
 # cloakbrowser profile(含登录态/cookie,只存服务器,不入库)
 erp-backend-lite/cloakbrowser/
+# 店铺凭据(含 Ozon Client-Id/Api-Key,只存服务器,不入库)
+erp-backend-lite/src/config/stores.json
 *.apk
 .claude
 .agents
