@@ -67,7 +67,7 @@
           <image v-if="it.picUrl" class="prod-img" :src="it.picUrl" mode="aspectFill" lazy-load />
           <view v-else class="prod-img"></view>
           <view class="prod-main">
-            <view class="prod-title">{{ it.title || '—' }}</view>
+            <view class="prod-title">别名：{{ it.customAlias || '未设置' }}</view>
             <view class="prod-sub">
               <text class="sku mono">SKU:{{ it.sku ?? '—' }}</text>
               <text v-if="it.sku != null" class="copy-link" @click.stop="copyText(it.sku, 'SKU')">复制</text>

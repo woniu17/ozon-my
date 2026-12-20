@@ -1167,6 +1167,7 @@ function onPrinterChange() {
                     <img v-if="it.picUrl" :src="it.picUrl" referrerpolicy="no-referrer" class="img-preview" alt="" />
                   </div>
                   <div class="product-main">
+                    <div class="product-line alias-line">别名：{{ it.customAlias || '未设置' }}</div>
                     <div class="product-line">
                       <a v-if="it.pdpUrl" :href="it.pdpUrl" target="_blank" rel="noopener" class="mono sku-link" title="打开Ozon商品详情页" @click.stop>SKU:{{ it.sku ?? '—' }}</a>
                       <span v-else class="mono">SKU:{{ it.sku ?? '—' }}</span>

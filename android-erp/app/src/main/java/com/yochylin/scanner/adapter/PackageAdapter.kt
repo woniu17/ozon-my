@@ -148,7 +148,9 @@ class PackageAdapter(private val callbacks: Callbacks) :
             val items = pkg.items
             if (!items.isNullOrEmpty()) {
                 for (it in items) {
-                    prodContainer.addView(buildProductRow(it.picUrl, it.title, it.sku, it.offerId, it.price, it.quantity))
+                    // SKU 上方显示本系统商品别名,未设置时明确提示(2026-12-20)
+                    val aliasTitle = "别名:" + (it.customAlias?.takeIf { a -> a.isNotBlank() } ?: "未设置")
+                    prodContainer.addView(buildProductRow(it.picUrl, aliasTitle, it.sku, it.offerId, it.price, it.quantity))
                 }
             } else {
                 val empty = TextView(context).apply {
