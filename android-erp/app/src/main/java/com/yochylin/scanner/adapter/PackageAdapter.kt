@@ -19,6 +19,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import coil.load
 import com.yochylin.scanner.R
@@ -71,11 +72,30 @@ class PackageAdapter(private val callbacks: Callbacks) :
     private val items = mutableListOf<Item>()
 
     fun setData(packages: List<Pkg>, records: List<Pkg>, tab: String, countToday: Int, countYesterday: Int) {
+        val oldItems = items.toList()
+        val newItems = ArrayList<Item>(packages.size + records.size + 1)
+        for (p in packages) newItems.add(Item.PkgItem(p))
+        newItems.add(Item.RecordHeader(tab, countToday, countYesterday))
+        for (r in records) newItems.add(Item.RecordRow(r))
+
+        val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize() = oldItems.size
+            override fun getNewListSize() = newItems.size
+            override fun areItemsTheSame(oldPos: Int, newPos: Int): Boolean {
+                val a = oldItems[oldPos]
+                val b = newItems[newPos]
+                return when {
+                    a is Item.PkgItem && b is Item.PkgItem -> a.pkg.id == b.pkg.id && a.pkg.postingNumber == b.pkg.postingNumber
+                    a is Item.RecordHeader && b is Item.RecordHeader -> true
+                    a is Item.RecordRow && b is Item.RecordRow -> a.rec.id == b.rec.id && a.rec.postingNumber == b.rec.postingNumber
+                    else -> false
+                }
+            }
+            override fun areContentsTheSame(oldPos: Int, newPos: Int) = oldItems[oldPos] == newItems[newPos]
+        })
         items.clear()
-        for (p in packages) items.add(Item.PkgItem(p))
-        items.add(Item.RecordHeader(tab, countToday, countYesterday))
-        for (r in records) items.add(Item.RecordRow(r))
-        notifyDataSetChanged()
+        items.addAll(newItems)
+        diff.dispatchUpdatesTo(this)
     }
 
     override fun getItemCount(): Int = items.size

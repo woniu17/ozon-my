@@ -7,6 +7,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.yochylin.scanner.R
 import com.yochylin.scanner.model.CountAmount
@@ -22,9 +23,20 @@ class OrderStatsAdapter : RecyclerView.Adapter<OrderStatsAdapter.VH>() {
     private val list = mutableListOf<StoreStats>()
 
     fun setList(items: List<StoreStats>) {
+        val oldList = list.toList()
+        val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize() = oldList.size
+            override fun getNewListSize() = items.size
+            override fun areItemsTheSame(oldPos: Int, newPos: Int): Boolean {
+                val a = oldList[oldPos]
+                val b = items[newPos]
+                return (a.storeId ?: a.storeName) == (b.storeId ?: b.storeName)
+            }
+            override fun areContentsTheSame(oldPos: Int, newPos: Int) = oldList[oldPos] == items[newPos]
+        })
         list.clear()
         list.addAll(items)
-        notifyDataSetChanged()
+        diff.dispatchUpdatesTo(this)
     }
 
     override fun getItemCount(): Int = list.size

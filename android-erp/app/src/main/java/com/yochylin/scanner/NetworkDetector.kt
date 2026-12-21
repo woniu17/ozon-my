@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 网络模式控制（2026-10-23 升级为三模式，2026-10-30 增强离开内网自动回退公网）：
@@ -29,10 +30,10 @@ import java.util.concurrent.CopyOnWriteArraySet
  */
 object NetworkDetector {
 
-    // 2026-11-07：内网服务器改为 192.168.31.212，访问统一走域名 HTTPS（DNS 覆盖），探测对应端口
-    const val INTRANET_HOST = "192.168.31.212"
-    const val INTRANET_PORT = 17443
-    const val INTRANET_BASE = "https://yochylin.com:17443"
+    // 统一从 ServerConfig 读取，避免多处硬编码失步
+    const val INTRANET_HOST = ServerConfig.INTRANET_HOST
+    const val INTRANET_PORT = ServerConfig.INTRANET_PORT
+    const val INTRANET_BASE = ServerConfig.BASE_URL
 
     /** 内网端口探测超时（毫秒）：局域网内正常应在百毫秒内返回 */
     private const val PROBE_TIMEOUT_MS = 1_500
@@ -56,8 +57,7 @@ object NetworkDetector {
     @Volatile
     private var networkCallbackRegistered = false
 
-    @Volatile
-    private var probing = false
+    private val probing = AtomicBoolean(false)
 
     /** 上次发起内网可达性探测的时间（SystemClock.elapsedRealtime），用于节流 */
     @Volatile
@@ -176,16 +176,20 @@ object NetworkDetector {
      */
     private fun probeIntranetReachability(allowFallbackToPublic: Boolean) {
         val now = SystemClock.elapsedRealtime()
-        if (probing || now - lastProbeAt < PROBE_INTERVAL_MS) return
-        probing = true
+        // 离开内网后的回退探测（allowFallbackToPublic=true）不受 30s 冷却限制，避免延迟回退公网
+        if (!allowFallbackToPublic && now - lastProbeAt < PROBE_INTERVAL_MS) return
+        if (!probing.compareAndSet(false, true)) return
         probeScope.launch {
-            val reachable = runCatching {
-                Socket().use { socket ->
-                    socket.connect(InetSocketAddress(INTRANET_HOST, INTRANET_PORT), PROBE_TIMEOUT_MS)
-                }
-            }.isSuccess
-            probing = false
-            lastProbeAt = SystemClock.elapsedRealtime()
+            val reachable = try {
+                runCatching {
+                    Socket().use { socket ->
+                        socket.connect(InetSocketAddress(INTRANET_HOST, INTRANET_PORT), PROBE_TIMEOUT_MS)
+                    }
+                }.isSuccess
+            } finally {
+                lastProbeAt = SystemClock.elapsedRealtime()
+                probing.set(false)
+            }
             if (Session.networkMode != Session.MODE_AUTO) return@launch
             when {
                 reachable && !Session.useIntranet -> {

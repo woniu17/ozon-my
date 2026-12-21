@@ -16,6 +16,7 @@ import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import coil.load
 import com.yochylin.scanner.showImagePreview
@@ -50,9 +51,20 @@ class OrderAdapter(private val callbacks: Callbacks) : RecyclerView.Adapter<Orde
     private val list = mutableListOf<Pkg>()
 
     fun setList(items: List<Pkg>) {
+        val oldList = list.toList()
+        val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize() = oldList.size
+            override fun getNewListSize() = items.size
+            override fun areItemsTheSame(oldPos: Int, newPos: Int): Boolean {
+                val a = oldList[oldPos]
+                val b = items[newPos]
+                return if (a.id.isNotEmpty() || b.id.isNotEmpty()) a.id == b.id else a.postingNumber == b.postingNumber
+            }
+            override fun areContentsTheSame(oldPos: Int, newPos: Int) = oldList[oldPos] == items[newPos]
+        })
         list.clear()
         list.addAll(items)
-        notifyDataSetChanged()
+        diff.dispatchUpdatesTo(this)
     }
 
     fun append(items: List<Pkg>) {

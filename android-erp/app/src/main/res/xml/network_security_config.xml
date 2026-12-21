@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- 默认禁止明文 HTTP，仅对局域网内网服务器 IP 放行（供系统 DownloadManager 内网直连下载更新包） -->
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">192.168.31.212</domain>
+    </domain-config>
+</network-security-config>

@@ -57,8 +57,10 @@ class NewOrderNotifyService : Service() {
     private val scopeJob = SupervisorJob()
     private val scope = CoroutineScope(scopeJob + Dispatchers.Default)
 
+    private val monitoringLock = Any()
+
     // @Volatile：restartMonitoring 可能从主线程（网络回调）和 IO 线程（内网可达性探测）执行，
-    // 跨线程读写需保证可见性，避免竞态窗口内读到过期引用（评审加固）
+    // 跨线程读写需保证可见性，配合 monitoringLock 串行化启停避免并发拉起多条 WS 连接
     @Volatile
     private var pushJob: Job? = null
     @Volatile
@@ -190,7 +192,7 @@ class NewOrderNotifyService : Service() {
      * - 主通道：WebSocket 实时推送服务端事件（断线指数退避重连，重连后先差集补漏）
      * - 兜底：每 5 分钟差集 catch-up + 刷新今日统计（补断线期间漏掉的事件）
      */
-    private fun startMonitoring() {
+    private fun startMonitoring(): Unit = synchronized(monitoringLock) {
         if (pushJob != null || fallbackJob != null) return
         loadNotifiedSns()
 
@@ -273,7 +275,7 @@ class NewOrderNotifyService : Service() {
     }
 
     /** 网络模式切换后重启监控：取消旧 WS/轮询协程，重新按当前 base URL 连接（未在监控时忽略） */
-    private fun restartMonitoring() {
+    private fun restartMonitoring(): Unit = synchronized(monitoringLock) {
         if (pushJob == null && fallbackJob == null) return
         pushJob?.cancel()
         pushJob = null
@@ -475,6 +477,7 @@ class NewOrderNotifyService : Service() {
             .setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
             .setContentIntent(pi)
             .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
         nm.notify(id, builder.build())
         // 商品图(2026-10-16 通知大图):先发文本通知保证时效,图片下载完成后再更新同 id 通知
@@ -634,6 +637,7 @@ class NewOrderNotifyService : Service() {
                     itemCount = itemCount,
                     machineName = machineName,
                     productImageUrl = imageUrl,
+                    packageId = p.optString("id"),
                     productAlias = alias
                 )
             )
@@ -696,6 +700,7 @@ class NewOrderNotifyService : Service() {
                 .setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
                 .setContentIntent(pi)
                 .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
                 .setDefaults(NotificationCompat.DEFAULT_ALL)
             nm.notify(id, builder.build())
             // 商品图(2026-10-16 通知大图):图片下载完成后更新为 BigPicture
@@ -768,19 +773,24 @@ class NewOrderNotifyService : Service() {
 
     /** 北京时间（Asia/Shanghai）相对今天的偏移日期，格式 YYYY-MM-DD（与 H5 统计口径一致） */
     private fun dateString(offsetDays: Int): String {
-        val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"))
+        val tz = TimeZone.getTimeZone("Asia/Shanghai")
+        val cal = Calendar.getInstance(tz)
         cal.add(Calendar.DAY_OF_YEAR, offsetDays)
-        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
+        return SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = tz
+        }.format(cal.time)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
         NetworkDetector.removeModeChangeListener(networkModeListener)
-        pushJob?.cancel()
-        pushJob = null
-        fallbackJob?.cancel()
-        fallbackJob = null
+        synchronized(monitoringLock) {
+            pushJob?.cancel()
+            pushJob = null
+            fallbackJob?.cancel()
+            fallbackJob = null
+        }
         // 兜底取消整个 scope：IO 线程触发的 restartMonitoring 可能在 onDestroy 期间
         // 重新启动 WS/轮询协程，只取消字段引用会漏掉这些新协程（评审加固）
         scopeJob.cancel()

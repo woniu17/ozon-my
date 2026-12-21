@@ -6,6 +6,7 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.yochylin.scanner.NetworkDetector
+import com.yochylin.scanner.ServerConfig
 import com.yochylin.scanner.Session
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -14,13 +15,22 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.io.IOException
 import java.net.InetAddress
 import java.net.URLEncoder
+import java.security.cert.CertPathValidatorException
+import java.security.cert.CertificateExpiredException
+import java.security.cert.CertificateNotYetValidException
+import java.security.cert.X509Certificate
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLHandshakeException
 
 /** 业务错误（envelope ok:false 或非 2xx），message 可直接展示给用户 */
 class ApiException(val code: Int, message: String) : IOException(message)
@@ -81,11 +91,7 @@ object Api {
     /** 统一使用公网域名 HTTPS；内网时通过自定义 DNS 将域名解析到内网服务器（2026-11-07），
      *  URL/证书校验不变，仅连接目标 IP 切换，消除两套 BASE_URL。 */
     val BASE_URL: String
-        get() = "https://yochylin.com:17443"
-
-    /** 自定义 DNS 覆盖（2026-11-07）：内网模式下把该域名解析到内网服务器 IP */
-    private const val CUSTOM_DNS_HOST = "yochylin.com"
-    private const val INTRANET_DNS_IP = "192.168.31.212"
+        get() = ServerConfig.BASE_URL
 
     @PublishedApi
     internal val gson = Gson()
@@ -93,18 +99,26 @@ object Api {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
     /**
-     * 内网域名解析覆盖：仅在内网模式时把 CUSTOM_DNS_HOST 解析到内网 IP，
+     * 内网域名解析覆盖：仅在内网模式时把自家域名解析到内网 IP，
      * 其余域名/公网场景走系统 DNS。OkHttp 每次建连时读取当前 useIntranet，
      * 网络模式切换后无需重建 client。
      */
     private val customDns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> =
-            if (hostname.equals(CUSTOM_DNS_HOST, ignoreCase = true) && Session.useIntranet) {
-                listOf(InetAddress.getByName(INTRANET_DNS_IP))
+            if (ServerConfig.isOwnHost(hostname) && Session.useIntranet) {
+                listOf(InetAddress.getByName(ServerConfig.INTRANET_HOST))
             } else {
                 Dns.SYSTEM.lookup(hostname)
             }
     }
+
+    /** 最近一次与自家后端握手获取到的服务端叶证书过期时间戳（毫秒），用于临期提前提醒 */
+    @Volatile
+    var serverCertNotAfterMs: Long = 0L
+        private set
+
+    /** 证书临期提醒阈值（天） */
+    const val CERT_WARN_DAYS = 7
 
     /** 全局 OkHttpClient（含自定义 DNS 与鉴权拦截器），供请求/WebSocket/Coil 图片共用 */
     val client: OkHttpClient by lazy {
@@ -115,27 +129,30 @@ object Api {
             .dns(customDns)
             .addInterceptor { chain ->
                 val original = chain.request()
+                val isOwnHost = ServerConfig.isOwnHost(original.url.host)
                 val builder = original.newBuilder()
-                val token = Session.token
-                if (!token.isNullOrBlank()) {
-                    builder.header("Authorization", "Bearer $token")
+                // 安全隔离：仅向自家后端域名携带 Authorization，避免 Coil 加载外部 CDN 商品图时泄露 JWT
+                if (isOwnHost) {
+                    val token = Session.token
+                    if (!token.isNullOrBlank()) {
+                        builder.header("Authorization", "Bearer $token")
+                    }
                 }
                 val response = chain.proceed(builder.build())
-                // 滑动续期：后端剩余有效期不足时通过响应头下发新 token
-                val refreshed = response.header("X-Refreshed-Token")
-                    ?: response.header("x-refreshed-token")
-                if (!refreshed.isNullOrBlank()) {
-                    Session.token = refreshed
+                // 滑动续期 + 记录服务端叶证书过期时间：仅针对自家后端域名
+                if (isOwnHost) {
+                    val leafCert = response.handshake?.peerCertificates?.firstOrNull() as? X509Certificate
+                    if (leafCert != null) {
+                        serverCertNotAfterMs = leafCert.notAfter.time
+                    }
+                    val refreshed = response.header("X-Refreshed-Token")
+                        ?: response.header("x-refreshed-token")
+                    if (!refreshed.isNullOrBlank()) {
+                        Session.token = refreshed
+                    }
                 }
                 response
             }
-            .build()
-    }
-
-    /** 长轮询专用 client：读超时需大于服务端挂起时长（25s），否则 OkHttp 先超时 */
-    private val pushPollClient: OkHttpClient by lazy {
-        client.newBuilder()
-            .readTimeout(40, TimeUnit.SECONDS)
             .build()
     }
 
@@ -163,8 +180,7 @@ object Api {
     //    避免离开内网环境后一直请求不可达的内网地址 ──
 
     /** 连续网络级失败计数（仅自动模式+内网时累计；成功/服务端已响应即清零） */
-    @Volatile
-    private var consecutiveNetFailures = 0
+    private val consecutiveNetFailures = AtomicInteger(0)
 
     /** 内网请求连续失败达到该次数后，自动回退公网 */
     private const val NET_FAILURE_FALLBACK_THRESHOLD = 3
@@ -172,16 +188,15 @@ object Api {
     /** 网络级失败（连接不上/超时）时计数；达到阈值后回退公网 */
     private fun onNetworkFailure() {
         if (Session.networkMode != Session.MODE_AUTO || !Session.useIntranet) return
-        consecutiveNetFailures++
-        if (consecutiveNetFailures >= NET_FAILURE_FALLBACK_THRESHOLD) {
-            consecutiveNetFailures = 0
+        if (consecutiveNetFailures.incrementAndGet() >= NET_FAILURE_FALLBACK_THRESHOLD) {
+            consecutiveNetFailures.set(0)
             NetworkDetector.fallbackToPublic()
         }
     }
 
     /** 请求成功（或服务端已响应，含业务错误/HTTP错误）时清零熔断计数 */
     private fun resetNetworkFailures() {
-        consecutiveNetFailures = 0
+        consecutiveNetFailures.set(0)
     }
 
     /**
@@ -209,43 +224,6 @@ object Api {
         return callRaw(BASE_URL + path, "PUT", body)
     }
 
-    /**
-     * 长轮询服务端推送事件：请求挂起最多 timeoutMs 毫秒，有事件立即返回，超时返回空列表。
-     * 服务端路径 /admin/api/push/events（JWT 保护，拦截器自动携带 token）。
-     */
-    suspend fun longPollPushEvents(timeoutMs: Int = 25_000): List<JsonObject> =
-        withContext(Dispatchers.IO) {
-            val url = buildUrl("/admin/api/push/events", mapOf("timeout" to timeoutMs))
-            val request = Request.Builder().url(url).build()
-            val response = try {
-                pushPollClient.newCall(request).execute()
-            } catch (e: IOException) {
-                onNetworkFailure()
-                throw e
-            }
-            response.use {
-                val text = it.body?.string() ?: ""
-
-                if (it.code == 401) {
-                    Session.clear()
-                    throw ApiException(401, "登录已过期,请重新登录")
-                }
-                if (!it.isSuccessful) {
-                    resetNetworkFailures()
-                    throw ApiException(it.code, parseError(text, it.code))
-                }
-
-                val root = try {
-                    JsonParser.parseString(text).asJsonObject
-                } catch (e: Exception) {
-                    JsonObject()
-                }
-                val events: JsonArray = root.getAsJsonArray("events") ?: JsonArray()
-                resetNetworkFailures()
-                events.mapNotNull { if (it.isJsonObject) it.asJsonObject else null }
-            }
-        }
-
     private suspend fun callRaw(url: String, method: String, body: Any?): JsonElement =
         withContext(Dispatchers.IO) {
             val requestBody = body?.let { gson.toJson(it).toRequestBody(jsonMedia) }
@@ -258,6 +236,10 @@ object Api {
                 client.newCall(request).execute()
             } catch (e: IOException) {
                 onNetworkFailure()
+                val sslMsg = friendlySslMessage(e)
+                if (sslMsg != null) {
+                    throw ApiException(0, sslMsg)
+                }
                 throw e
             }
 
@@ -283,7 +265,7 @@ object Api {
                     if (obj.has("ok")) {
                         if (obj.get("ok").asBoolean) {
                             resetNetworkFailures()
-                            return@withContext obj.get("data")
+                            return@withContext obj.get("data") ?: JsonObject()
                         } else {
                             resetNetworkFailures()
                             throw ApiException(it.code, obj.optString("message", "请求失败"))
@@ -316,6 +298,66 @@ object Api {
             obj.optString("message", obj.optString("error", "请求失败 ($code)"))
         } catch (e: Exception) {
             "请求失败 ($code)"
+        }
+    }
+
+    /**
+     * 检查服务端证书是否临期（默认 <= 7 天），返回可直接展示给用户的提醒文案；无需提醒时返回 null。
+     */
+    fun certExpiryWarningMessage(
+        nowMs: Long = System.currentTimeMillis(),
+        notAfterMs: Long = serverCertNotAfterMs,
+    ): String? {
+        if (notAfterMs <= 0L) return null
+        val diffMs = notAfterMs - nowMs
+        val dayMs = 86_400_000L
+        if (diffMs > CERT_WARN_DAYS * dayMs) return null
+        val expireStr = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("Asia/Shanghai")
+        }.format(Date(notAfterMs))
+        if (diffMs <= 0L) {
+            return "服务器 SSL 证书已于 $expireStr 过期，请及时续签并同步到内网服务器。"
+        }
+        val remainText = if (diffMs < dayMs) {
+            "不足 1 天"
+        } else {
+            val days = ((diffMs + dayMs - 1) / dayMs).toInt()
+            "剩余 $days 天"
+        }
+        return "服务器 SSL 证书将于 $expireStr 过期（$remainText），请及时用 certbot 续签并同步到内网服务器。"
+    }
+
+    /**
+     * 将 OkHttp/TLS 证书握手异常翻译为可读的中文提示；非证书/SSL 异常返回 null。
+     */
+    fun friendlySslMessage(error: Throwable): String? {
+        var cur: Throwable? = error
+        var depth = 0
+        var hasSslOrChainError = false
+        while (cur != null && depth < 10) {
+            when (cur) {
+                is CertificateExpiredException ->
+                    return "服务器 SSL 证书已过期，请用 certbot 续签并同步到内网服务器"
+                is CertificateNotYetValidException ->
+                    return "服务器 SSL 证书尚未生效，请检查手机系统时间或服务端证书"
+                is SSLHandshakeException, is CertPathValidatorException ->
+                    hasSslOrChainError = true
+            }
+            val msg = cur.message
+            if (!msg.isNullOrBlank() &&
+                (msg.contains("Chain validation failed", ignoreCase = true) ||
+                    msg.contains("CertPathValidatorException", ignoreCase = true) ||
+                    msg.contains("CertificateExpiredException", ignoreCase = true))
+            ) {
+                hasSslOrChainError = true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return if (hasSslOrChainError) {
+            "服务器 SSL 证书校验失败（可能已过期或手机系统时间异常），请检查服务端证书"
+        } else {
+            null
         }
     }
 

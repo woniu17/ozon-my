@@ -6,6 +6,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.yochylin.scanner.R
 import com.yochylin.scanner.model.RatingErrorItem
@@ -21,9 +22,20 @@ class StoreHealthErrorAdapter : RecyclerView.Adapter<StoreHealthErrorAdapter.VH>
     private val list = mutableListOf<RatingErrorItem>()
 
     fun setList(items: List<RatingErrorItem>) {
+        val oldList = list.toList()
+        val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize() = oldList.size
+            override fun getNewListSize() = items.size
+            override fun areItemsTheSame(oldPos: Int, newPos: Int): Boolean {
+                val a = oldList[oldPos]
+                val b = items[newPos]
+                return a.postingNumber == b.postingNumber && a.errorAt == b.errorAt && a.postingErrorType == b.postingErrorType
+            }
+            override fun areContentsTheSame(oldPos: Int, newPos: Int) = oldList[oldPos] == items[newPos]
+        })
         list.clear()
         list.addAll(items)
-        notifyDataSetChanged()
+        diff.dispatchUpdatesTo(this)
     }
 
     fun append(items: List<RatingErrorItem>) {

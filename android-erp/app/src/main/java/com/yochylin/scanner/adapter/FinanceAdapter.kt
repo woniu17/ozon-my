@@ -8,6 +8,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.ListUpdateCallback
 import androidx.recyclerview.widget.RecyclerView
 import com.yochylin.scanner.R
 import com.yochylin.scanner.model.AccrualType
@@ -83,12 +85,37 @@ class FinanceAdapter(context: Context) : RecyclerView.Adapter<RecyclerView.ViewH
     }
 
     private fun rebuild() {
-        items.clear()
+        val oldItems = items.toList()
+        val newItems = mutableListOf<Item>()
         when (currentMode) {
-            "nonorder" -> for (it in nonOrders) items.add(Item.NonOrderItem(it))
-            else -> for (o in orders) items.add(Item.OrderItem(o, currentMode))
+            "nonorder" -> for (it in nonOrders) newItems.add(Item.NonOrderItem(it))
+            else -> for (o in orders) newItems.add(Item.OrderItem(o, currentMode))
         }
-        notifyDataSetChanged()
+        val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize() = oldItems.size
+            override fun getNewListSize() = newItems.size
+            override fun areItemsTheSame(oldPos: Int, newPos: Int): Boolean {
+                val a = oldItems[oldPos]
+                val b = newItems[newPos]
+                return when {
+                    a is Item.OrderItem && b is Item.OrderItem ->
+                        a.group == b.group && a.order.packageId == b.order.packageId && a.order.postingNumber == b.order.postingNumber
+                    a is Item.NonOrderItem && b is Item.NonOrderItem ->
+                        a.item.id == b.item.id && a.item.unitNumber == b.item.unitNumber
+                    else -> false
+                }
+            }
+            override fun areContentsTheSame(oldPos: Int, newPos: Int) = oldItems[oldPos] == newItems[newPos]
+        })
+        items.clear()
+        items.addAll(newItems)
+        // position 0 为页头，差异回调统一偏移 +1 避免触碰页头视图
+        diff.dispatchUpdatesTo(object : ListUpdateCallback {
+            override fun onInserted(position: Int, count: Int) = notifyItemRangeInserted(position + 1, count)
+            override fun onRemoved(position: Int, count: Int) = notifyItemRangeRemoved(position + 1, count)
+            override fun onMoved(fromPosition: Int, toPosition: Int) = notifyItemMoved(fromPosition + 1, toPosition + 1)
+            override fun onChanged(position: Int, count: Int, payload: Any?) = notifyItemRangeChanged(position + 1, count, payload)
+        })
     }
 
     override fun getItemCount(): Int = items.size + 1 // +1 页头

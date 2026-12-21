@@ -23,6 +23,7 @@ object Session {
     private const val KEY_LAST_WAIT_SNS = "last_wait_process_sns"
     private const val KEY_LAST_WAIT_INIT = "last_wait_process_init"
     private const val KEY_NOTIFIED_SNS = "notified_push_sns"
+    private const val KEY_LAST_CERT_WARN_DAY = "last_cert_warn_day"
 
     private lateinit var prefs: SharedPreferences
     private lateinit var appContext: Context
@@ -84,6 +85,13 @@ object Session {
         get() = prefs.getString(KEY_LABEL_PRINTER, "") ?: ""
         set(value) {
             prefs.edit().putString(KEY_LABEL_PRINTER, value).apply()
+        }
+
+    /** 最近一次弹出 SSL 证书临期提醒的日期（yyyy-MM-dd），同一天内最多提示一次 */
+    var lastCertWarnDay: String
+        get() = prefs.getString(KEY_LAST_CERT_WARN_DAY, "") ?: ""
+        set(value) {
+            prefs.edit().putString(KEY_LAST_CERT_WARN_DAY, value).apply()
         }
 
     var token: String?
