@@ -651,23 +651,27 @@ class ContainerLabelFragment : Fragment() {
         }
         rebuild()
 
-        AlertDialog.Builder(requireContext())
-            .setTitle("快递员联系方式配置")
-            .setView(scroll)
-            .setPositiveButton("保存配置") { _, _ ->
-                syncEdits()
-                var invalid = false
-                for (cfg in dialogList) {
-                    if (cfg.phone.isEmpty() || cfg.comment.isEmpty()) invalid = true
+        requireContext().showAppDialog(
+            title = "快递员联系方式配置",
+            content = container,
+            withSoftInput = true,
+            actions = listOf(
+                DialogAction("取消", DialogButtonStyle.SECONDARY),
+                DialogAction("保存配置", autoDismiss = false) { dlg ->
+                    syncEdits()
+                    var invalid = false
+                    for (cfg in dialogList) {
+                        if (cfg.phone.isEmpty() || cfg.comment.isEmpty()) invalid = true
+                    }
+                    if (invalid) {
+                        toast("每条配置都需要填写电话和取件地址")
+                        return@DialogAction
+                    }
+                    dlg.dismiss()
+                    saveContactConfigs(dialogList)
                 }
-                if (invalid) {
-                    toast("每条配置都需要填写电话和取件地址")
-                    return@setPositiveButton
-                }
-                saveContactConfigs(dialogList)
-            }
-            .setNegativeButton("取消", null)
-            .show()
+            )
+        )
     }
 
     private fun saveContactConfigs(list: List<ContactConfig>) {
@@ -738,40 +742,27 @@ class ContainerLabelFragment : Fragment() {
 
     // ── 创建发运 ──
     private fun onGoCreate(row: CarriageRow) {
+        val ctx = requireContext()
         val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault())
             .format(java.util.Date())
-        val dateEt = EditText(requireContext()).apply {
-            setText(row.departureDate.ifBlank { today })
-            inputType = InputType.TYPE_CLASS_DATETIME or InputType.TYPE_DATETIME_VARIATION_DATE
-            textSize = 14f
-            setBackgroundResource(R.drawable.bg_edit)
-            setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
-        }
-        val info = "店铺:${row.storeName}\n配送方式:${row.deliveryMethodName}\n发运日期:"
-        val tv = TextView(requireContext()).apply {
-            text = info
-            textSize = 14f
-            setTextColor(Color.parseColor("#4e5969"))
-            setPadding(dp(2f), dp(2f), dp(2f), dp(2f))
-        }
-        val box = LinearLayout(requireContext()).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18f), dp(4f), dp(18f), dp(4f))
-            addView(tv)
-            addView(dateEt, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6f) })
-        }
-        AlertDialog.Builder(requireContext())
-            .setTitle("创建发运")
-            .setView(box)
-            .setPositiveButton("创建") { _, _ ->
-                val date = dateEt.text.toString().trim()
-                doCreate(row, date)
-            }
-            .setNegativeButton("取消", null)
-            .show()
+        val dateEt = ctx.dialogInput(
+            hint = "YYYY-MM-DD",
+            initial = row.departureDate.ifBlank { today },
+            inputType = InputType.TYPE_CLASS_DATETIME or InputType.TYPE_DATETIME_VARIATION_DATE,
+        )
+        ctx.showAppDialog(
+            title = "创建发运",
+            message = "店铺：${row.storeName}\n配送方式：${row.deliveryMethodName}",
+            content = ctx.dialogField("发运日期", dateEt),
+            withSoftInput = true,
+            actions = listOf(
+                DialogAction("取消", DialogButtonStyle.SECONDARY),
+                DialogAction("创建") {
+                    val date = dateEt.text.toString().trim()
+                    doCreate(row, date)
+                }
+            )
+        )
     }
 
     private fun doCreate(row: CarriageRow, departureDate: String) {
@@ -1240,11 +1231,13 @@ class ContainerLabelFragment : Fragment() {
                 }
                 updatePage()
 
-                AlertDialog.Builder(requireContext())
-                    .setTitle("货运标签 #${row.id} 预览(${bitmaps.size}页)")
-                    .setView(container)
-                    .setPositiveButton("关闭", null)
-                    .show()
+                requireContext().showAppDialog(
+                    title = "货运标签 #${row.id} 预览",
+                    subtitle = "共 ${bitmaps.size} 页",
+                    content = container,
+                    actions = listOf(DialogAction("关闭")),
+                    maxContentHeightRatio = 0.72f,
+                )
             } catch (e: Exception) {
                 handleError(e)
             }
@@ -1289,15 +1282,10 @@ class ContainerLabelFragment : Fragment() {
                 options.addAll(printers)
                 val current = Session.labelPrinter
                 val checked = if (current.isBlank()) 0 else options.indexOf(current).coerceAtLeast(0)
-                AlertDialog.Builder(requireContext())
-                    .setTitle("选择标签打印机")
-                    .setSingleChoiceItems(options.toTypedArray(), checked) { dialog, which ->
-                        Session.labelPrinter = if (which == 0) "" else options[which]
-                        dialog.dismiss()
-                        refreshPrinterStatus()
-                    }
-                    .setNegativeButton("取消", null)
-                    .show()
+                requireContext().showStyledChoiceDialog("选择标签打印机", options, checked) { which ->
+                    Session.labelPrinter = if (which == 0) "" else options[which]
+                    refreshPrinterStatus()
+                }
             } catch (e: Exception) {
                 handleError(e)
             }

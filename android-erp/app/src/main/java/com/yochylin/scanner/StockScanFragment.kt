@@ -708,23 +708,23 @@ class StockScanFragment : Fragment() {
     // ── 顶部操作 ──
 
     private fun showManualInput() {
-        val input = EditText(requireContext()).apply {
-            hint = "输入货件号 / 条码"
-            inputType = InputType.TYPE_CLASS_TEXT
-            textSize = 14f
-        }
-        AlertDialog.Builder(requireContext())
-            .setTitle("手动输入条码")
-            .setView(input)
-            .setPositiveButton("入库") { _, _ ->
-                val code = input.text.toString().trim()
-                if (code.isNotEmpty()) {
-                    reportLog("manual_input", "手动输入条码", code = code)
-                    handleCode(code)
+        val ctx = requireContext()
+        val input = ctx.dialogInput(hint = "输入货件号 / 条码")
+        ctx.showAppDialog(
+            title = "手动输入条码",
+            content = input,
+            withSoftInput = true,
+            actions = listOf(
+                DialogAction("取消", DialogButtonStyle.SECONDARY),
+                DialogAction("入库") {
+                    val code = input.text.toString().trim()
+                    if (code.isNotEmpty()) {
+                        reportLog("manual_input", "手动输入条码", code = code)
+                        handleCode(code)
+                    }
                 }
-            }
-            .setNegativeButton("取消", null)
-            .show()
+            )
+        )
     }
 
     private fun toggleTorch() {

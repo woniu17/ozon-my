@@ -460,15 +460,10 @@ class ScanShipFragment : Fragment() {
                 options.addAll(printers)
                 val current = Session.labelPrinter
                 val checked = if (current.isBlank()) 0 else options.indexOf(current).coerceAtLeast(0)
-                AlertDialog.Builder(requireContext())
-                    .setTitle("选择标签打印机")
-                    .setSingleChoiceItems(options.toTypedArray(), checked) { dialog, which ->
-                        Session.labelPrinter = if (which == 0) "" else options[which]
-                        dialog.dismiss()
-                        refreshPrinterStatus()
-                    }
-                    .setNegativeButton("取消", null)
-                    .show()
+                requireContext().showStyledChoiceDialog("选择标签打印机", options, checked) { which ->
+                    Session.labelPrinter = if (which == 0) "" else options[which]
+                    refreshPrinterStatus()
+                }
             } catch (e: Exception) {
                 handleError(e)
             }
@@ -528,17 +523,17 @@ class ScanShipFragment : Fragment() {
                     toast("预览图解析失败")
                     return@launch
                 }
-                val density = resources.displayMetrics.density
                 val imageView = ImageView(requireContext()).apply {
                     setImageBitmap(bmp)
                     adjustViewBounds = true
-                    setPadding((12 * density).toInt(), (12 * density).toInt(), (12 * density).toInt(), (12 * density).toInt())
                 }
-                AlertDialog.Builder(requireContext())
-                    .setTitle("面单预览 $postingNumber")
-                    .setView(imageView)
-                    .setPositiveButton("关闭", null)
-                    .show()
+                requireContext().showAppDialog(
+                    title = "面单预览",
+                    subtitle = postingNumber.ifBlank { null },
+                    content = imageView,
+                    actions = listOf(DialogAction("关闭")),
+                    maxContentHeightRatio = 0.72f,
+                )
             } catch (e: Exception) {
                 handleError(e)
             } finally {

@@ -735,21 +735,22 @@ class PurchaseActivity : ComponentActivity() {
 
     /** 新增采购物流单号录入/修改（暂存到 logisticsInput，保存时提交） */
     private fun showPendingLogiDialog() {
-        val noInput = EditText(this).apply {
-            setText(logisticsInput)
-            hint = "必填,多个用英文逗号分隔"
-            inputType = InputType.TYPE_CLASS_TEXT
-            textSize = 14f
-        }
-        AlertDialog.Builder(this)
-            .setTitle("国内快递单号")
-            .setView(noInput)
-            .setPositiveButton("保存") { _, _ ->
-                logisticsInput = noInput.text.toString().trim()
-                renderManage()
-            }
-            .setNegativeButton("取消", null)
-            .show()
+        val noInput = dialogInput(
+            hint = "必填,多个用英文逗号分隔",
+            initial = logisticsInput,
+        )
+        showAppDialog(
+            title = "国内快递单号",
+            content = noInput,
+            withSoftInput = true,
+            actions = listOf(
+                DialogAction("取消", DialogButtonStyle.SECONDARY),
+                DialogAction("保存") {
+                    logisticsInput = noInput.text.toString().trim()
+                    renderManage()
+                }
+            )
+        )
     }
 
     /** 平台订单商品 → 采购商品（复用已有采购的商品行渲染） */
@@ -1020,53 +1021,44 @@ class PurchaseActivity : ComponentActivity() {
 
     /** 已有采购单录入/修改国内物流单号（即时生效） */
     private fun showLogiDialog(g: Group) {
-        val noInput = EditText(this).apply {
-            setText(g.poLogisticsNo ?: "")
-            hint = "必填,多个用英文逗号分隔"
-            inputType = InputType.TYPE_CLASS_TEXT
-            textSize = 14f
-        }
+        val noInput = dialogInput(
+            hint = "必填,多个用英文逗号分隔",
+            initial = g.poLogisticsNo ?: "",
+        )
         var company = g.poLogisticsCompany ?: ""
         val companyTv = TextView(this).apply {
             text = if (company.isEmpty()) "选填,点击选择" else company
-            setTextColor(if (company.isEmpty()) Color.parseColor(COLOR_PLACEHOLDER) else Color.parseColor(COLOR_TEXT))
+            setTextColor(if (company.isEmpty()) UiColors.TEXT_PLACEHOLDER else UiColors.TEXT_PRIMARY)
             textSize = 14f
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            setBackgroundColor(Color.parseColor("#f2f3f5"))
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setRoundedBgStroke(UiColors.FILL, UiColors.BORDER, 10f)
             gravity = Gravity.CENTER_VERTICAL
         }
         companyTv.setOnClickListener {
-            AlertDialog.Builder(this@PurchaseActivity)
-                .setTitle("快递公司")
-                .setItems(LOGI_COMPANY_RANGE.toTypedArray()) { _, which ->
-                    company = if (which == 0) "" else LOGI_COMPANY_RANGE[which]
-                    companyTv.text = if (company.isEmpty()) "选填,点击选择" else company
-                    companyTv.setTextColor(
-                        if (company.isEmpty()) Color.parseColor(COLOR_PLACEHOLDER) else Color.parseColor(COLOR_TEXT)
-                    )
-                }
-                .show()
-        }
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(4), 0, dp(4), 0)
-        }
-        container.addView(noInput)
-        container.addView(
-            companyTv,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(10) }
-        )
-        AlertDialog.Builder(this)
-            .setTitle("物流单号 - ${g.purchaseSn ?: "#${g.purchaseOrderId}"}")
-            .setView(container)
-            .setPositiveButton("保存") { _, _ ->
-                saveLogi(g, noInput.text.toString().trim(), company.trim())
+            val selectedIdx = if (company.isEmpty()) 0 else LOGI_COMPANY_RANGE.indexOf(company)
+            showStyledChoiceDialog("快递公司", LOGI_COMPANY_RANGE, selectedIdx) { which ->
+                company = if (which == 0) "" else LOGI_COMPANY_RANGE[which]
+                companyTv.text = if (company.isEmpty()) "选填,点击选择" else company
+                companyTv.setTextColor(
+                    if (company.isEmpty()) UiColors.TEXT_PLACEHOLDER else UiColors.TEXT_PRIMARY
+                )
             }
-            .setNegativeButton("取消", null)
-            .show()
+        }
+        showAppDialog(
+            title = "物流单号",
+            subtitle = g.purchaseSn ?: "#${g.purchaseOrderId}",
+            content = dialogForm(
+                dialogField("国内快递单号", noInput),
+                dialogField("快递公司", companyTv),
+            ),
+            withSoftInput = true,
+            actions = listOf(
+                DialogAction("取消", DialogButtonStyle.SECONDARY),
+                DialogAction("保存") {
+                    saveLogi(g, noInput.text.toString().trim(), company.trim())
+                }
+            )
+        )
     }
 
     private fun saveLogi(g: Group, no: String, company: String) {

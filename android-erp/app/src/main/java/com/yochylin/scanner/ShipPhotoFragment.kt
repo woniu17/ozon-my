@@ -413,16 +413,15 @@ class ShipPhotoFragment : Fragment() {
                 if (names.isNotEmpty()) append("\n${names.joinToString(" / ")}")
                 append(" · $qty 件")
             }
-        }.toTypedArray()
-        AlertDialog.Builder(requireContext())
-            .setTitle("命中 ${pkgs.size} 个货件,选择要拍照的")
-            .setItems(lines) { _, which ->
-                dialogShowing = false
-                startPhotoFlow(pkgs[which], code)
-            }
-            .setNegativeButton("取消") { _, _ -> dialogShowing = false }
-            .setOnDismissListener { dialogShowing = false }
-            .show()
+        }
+        requireContext().showStyledChoiceDialog(
+            title = "命中 ${pkgs.size} 个货件",
+            options = lines,
+            onDismiss = { dialogShowing = false },
+        ) { which ->
+            dialogShowing = false
+            startPhotoFlow(pkgs[which], code)
+        }
     }
 
     /** 进入拍照流程:记录待拍照 → 调起系统相机 */
@@ -565,23 +564,23 @@ class ShipPhotoFragment : Fragment() {
     // ── 顶部操作 ──
 
     private fun showManualInput() {
-        val input = EditText(requireContext()).apply {
-            hint = "输入货件号 / 条码"
-            inputType = InputType.TYPE_CLASS_TEXT
-            textSize = 14f
-        }
-        AlertDialog.Builder(requireContext())
-            .setTitle("手动输入条码")
-            .setView(input)
-            .setPositiveButton("拍照") { _, _ ->
-                val code = input.text.toString().trim()
-                if (code.isNotEmpty()) {
-                    reportLog("manual_input", "手动输入条码", code = code)
-                    handleCode(code)
+        val ctx = requireContext()
+        val input = ctx.dialogInput(hint = "输入货件号 / 条码")
+        ctx.showAppDialog(
+            title = "手动输入条码",
+            content = input,
+            withSoftInput = true,
+            actions = listOf(
+                DialogAction("取消", DialogButtonStyle.SECONDARY),
+                DialogAction("拍照") {
+                    val code = input.text.toString().trim()
+                    if (code.isNotEmpty()) {
+                        reportLog("manual_input", "手动输入条码", code = code)
+                        handleCode(code)
+                    }
                 }
-            }
-            .setNegativeButton("取消", null)
-            .show()
+            )
+        )
     }
 
     private fun toggleTorch() {

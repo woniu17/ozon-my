@@ -1,8 +1,8 @@
 <resources>
     <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:statusBarColor">#165dff</item>
-        <item name="android:navigationBarColor">#ffffff</item>
-        <item name="android:windowBackground">#f2f3f5</item>
+        <item name="android:statusBarColor">@color/primary</item>
+        <item name="android:navigationBarColor">@color/card_bg</item>
+        <item name="android:windowBackground">@color/page_bg</item>
         <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
     </style>
 </resources>

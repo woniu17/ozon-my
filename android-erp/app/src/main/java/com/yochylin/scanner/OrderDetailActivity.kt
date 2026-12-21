@@ -1707,12 +1707,14 @@ class OrderDetailActivity : ComponentActivity() {
     private fun showSchemeDiag() {
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) { buildDiagText() }
-            AlertDialog.Builder(this@OrderDetailActivity)
-                .setTitle("Scheme 诊断（可解析=✅）")
-                .setMessage(result)
-                .setPositiveButton("复制", { _, _ -> copyText(result, "诊断结果") })
-                .setNegativeButton("关闭", null)
-                .show()
+            showStyledConfirmDialog(
+                title = "Scheme 诊断（可解析=✅）",
+                message = result,
+                confirmText = "复制",
+                cancelText = "关闭",
+            ) {
+                copyText(result, "诊断结果")
+            }
         }
     }
 
@@ -2135,12 +2137,14 @@ class OrderDetailActivity : ComponentActivity() {
             }
         }
         if (ignored) {
-            AlertDialog.Builder(this)
-                .setTitle("搁置订单")
-                .setMessage("搁置后该订单将不再参与入库/发运等流转，可在订单列表「已搁置」中查看并恢复。确定搁置吗？")
-                .setPositiveButton("确定搁置") { _, _ -> doIgnore() }
-                .setNegativeButton("取消", null)
-                .show()
+            showStyledConfirmDialog(
+                title = "搁置订单",
+                message = "搁置后该订单将不再参与入库/发运等流转，可在订单列表「已搁置」中查看并恢复。确定搁置吗？",
+                confirmText = "确定搁置",
+                confirmStyle = DialogButtonStyle.DANGER,
+            ) {
+                doIgnore()
+            }
         } else {
             doIgnore()
         }
@@ -2257,64 +2261,71 @@ class OrderDetailActivity : ComponentActivity() {
         }
         // 二次确认(2026-11-09):所有入库操作统一弹窗确认(原仅商品数量>1时确认)
         val confirmAndDoShip = {
-            AlertDialog.Builder(this)
-                .setTitle("入库确认")
-                .setMessage("货件 ${p.postingNumber}\n该货件共 $totalQty 件商品,将向 Ozon 确认全部商品为一个货件(不拆分),之后可打印面单。")
-                .setPositiveButton("入库") { _, _ -> doShip() }
-                .setNegativeButton("取消", null)
-                .show()
+            showStyledConfirmDialog(
+                title = "入库确认",
+                message = "货件 ${p.postingNumber}\n该货件共 $totalQty 件商品,将向 Ozon 确认全部商品为一个货件(不拆分),之后可打印面单。",
+                confirmText = "入库",
+            ) {
+                doShip()
+            }
         }
         // 搁置订单二次确认(2026-10-23):已搁置订单先确认再操作(保持搁置标记)
         if (p.isIgnored) {
-            AlertDialog.Builder(this)
-                .setTitle("搁置订单操作确认")
-                .setMessage("该订单当前为【已搁置】状态，确认继续入库吗？")
-                .setPositiveButton("确认操作") { _, _ -> confirmAndDoShip() }
-                .setNegativeButton("取消", null)
-                .show()
+            showStyledConfirmDialog(
+                title = "搁置订单操作确认",
+                message = "该订单当前为【已搁置】状态，确认继续入库吗？",
+                confirmText = "确认操作",
+            ) {
+                confirmAndDoShip()
+            }
         } else {
             confirmAndDoShip()
         }
     }
 
     private fun onSubmitShip(p: Pkg) {
-        val input = EditText(this).apply {
-            hint = "请输入重量(g)"
-            inputType = InputType.TYPE_CLASS_NUMBER
-        }
-        AlertDialog.Builder(this)
-            .setTitle("提交发货 - ${p.postingNumber}")
-            .setView(input)
-            .setPositiveButton("提交发货") { _, _ ->
-                val g = input.text.toString().trim().toIntOrNull()
-                if (g == null || g < 1 || g > 50000) {
-                    toast("重量须为 1~50000 的整数")
-                    return@setPositiveButton
-                }
-                lifecycleScope.launch {
-                    try {
-                        val r = Api.post(
-                            "/admin/api/order-process/scan-ship/submit",
-                            mapOf("packageId" to packageId, "weightG" to g)
-                        ).asJsonObject
-                        if (!r.optBoolean("canShip")) {
-                            toast(r.optString("message", "订单状态不允许提交"))
-                            return@launch
-                        }
+        val input = dialogInput(
+            hint = "请输入重量（1~50000 g）",
+            inputType = InputType.TYPE_CLASS_NUMBER,
+        )
+        showAppDialog(
+            title = "提交发货",
+            subtitle = p.postingNumber,
+            content = dialogField("包裹重量（g）", input),
+            withSoftInput = true,
+            actions = listOf(
+                DialogAction("取消", DialogButtonStyle.SECONDARY),
+                DialogAction("提交发货", autoDismiss = false) { dlg ->
+                    val g = input.text.toString().trim().toIntOrNull()
+                    if (g == null || g < 1 || g > 50000) {
+                        toast("重量须为 1~50000 的整数")
+                        return@DialogAction
+                    }
+                    dlg.dismiss()
+                    lifecycleScope.launch {
                         try {
-                            Api.post("/admin/api/order-process/print-label", mapOf("packageId" to packageId))
-                        } catch (_: Exception) {
+                            val r = Api.post(
+                                "/admin/api/order-process/scan-ship/submit",
+                                mapOf("packageId" to packageId, "weightG" to g)
+                            ).asJsonObject
+                            if (!r.optBoolean("canShip")) {
+                                toast(r.optString("message", "订单状态不允许提交"))
+                                return@launch
+                            }
+                            try {
+                                Api.post("/admin/api/order-process/print-label", mapOf("packageId" to packageId))
+                            } catch (_: Exception) {
+                            }
+                            toast("已交运")
+                            markChanged()
+                            loadDetail()
+                        } catch (e: Exception) {
+                            handleError(e)
                         }
-                        toast("已交运")
-                        markChanged()
-                        loadDetail()
-                    } catch (e: Exception) {
-                        handleError(e)
                     }
                 }
-            }
-            .setNegativeButton("取消", null)
-            .show()
+            )
+        )
     }
 
     private fun onLabel(p: Pkg) {

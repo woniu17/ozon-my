@@ -1,9 +1,7 @@
 package com.yochylin.scanner
 
 import android.Manifest
-import android.app.AlertDialog
 import android.app.DownloadManager
-import android.app.ProgressDialog
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -294,20 +292,18 @@ class MainShellActivity : FragmentActivity(), TabHost {
         }.format(Date())
         if (Session.lastCertWarnDay == today) return
         Session.lastCertWarnDay = today
-        AlertDialog.Builder(this)
-            .setTitle("SSL 证书即将过期提醒")
-            .setMessage(msg)
-            .setPositiveButton("知道了", null)
-            .show()
+        showStyledInfoDialog("SSL 证书即将过期提醒", msg)
     }
 
     private fun showUpdateDialog(versionName: String, url: String, expectedSha256: String?) {
-        AlertDialog.Builder(this)
-            .setTitle("发现新版本 v$versionName")
-            .setMessage("检测到新版本，是否立即下载更新？\n当前版本：v${BuildConfig.VERSION_NAME}")
-            .setPositiveButton("立即更新") { _, _ -> startDownload(url, versionName, expectedSha256) }
-            .setNegativeButton("稍后", null)
-            .show()
+        showStyledConfirmDialog(
+            title = "发现新版本 v$versionName",
+            message = "检测到新版本，是否立即下载更新？\n当前版本：v${BuildConfig.VERSION_NAME}",
+            confirmText = "立即更新",
+            cancelText = "稍后",
+        ) {
+            startDownload(url, versionName, expectedSha256)
+        }
     }
 
     private fun startDownload(url: String, versionName: String, expectedSha256: String?) {
@@ -360,25 +356,16 @@ class MainShellActivity : FragmentActivity(), TabHost {
         }
     }
 
-    @Suppress("DEPRECATION")
     private fun doDownload(url: String, expectedSha256: String? = null) {
         // 2026-11-09:内网模式下系统 DownloadManager 不走 App 自定义 DNS(会解析到公网 IP 导致下载失败),
         // 改用 OkHttp(Api.client 含自定义 DNS)下载到公共 Download/ScannerShip 目录。
         // 2026-11-11:改为下载到公共目录后提示用户手动安装(无"安装未知应用"授权时系统禁止直接安装)。
-        val dlg = ProgressDialog(this).apply {
-            setTitle("正在下载更新包")
-            setMessage("连接服务器…")
-            setProgressStyle(ProgressDialog.STYLE_HORIZONTAL)
-            setMax(100)
-            setCancelable(true)
-            setCanceledOnTouchOutside(false)
-        }
-        dlg.show()
+        val dlg = showProgressLoading("正在下载更新包", "连接服务器…", cancelable = true)
         val downloadJob = lifecycleScope.launch {
             val result = try {
                 val apk = withContext(Dispatchers.IO) {
                     downloadApk(url, expectedSha256) { pct ->
-                        runOnUiThread { dlg.progress = pct }
+                        runOnUiThread { dlg.setProgress(pct) }
                     }
                 }
                 Result.success(apk)
@@ -527,12 +514,14 @@ class MainShellActivity : FragmentActivity(), TabHost {
         }
         val path = apk.displayPath
         val dirName = path.substringBeforeLast('/')
-        AlertDialog.Builder(this)
-            .setTitle("下载完成")
-            .setMessage("更新包已保存到：\n$path\n\n系统未允许本应用直接安装，请打开文件管理器，进入「$dirName」目录点击 scanner-ship.apk 手动安装。")
-            .setPositiveButton("打开文件夹") { _, _ -> openDownloadFolder() }
-            .setNegativeButton("知道了", null)
-            .show()
+        showStyledConfirmDialog(
+            title = "下载完成",
+            message = "更新包已保存到：\n$path\n\n系统未允许本应用直接安装，请打开文件管理器，进入「$dirName」目录点击 scanner-ship.apk 手动安装。",
+            confirmText = "打开文件夹",
+            cancelText = "知道了",
+        ) {
+            openDownloadFolder()
+        }
     }
 
     /** 是否允许本应用直接安装未知来源应用（Android 8+ 需用户在设置中授权） */

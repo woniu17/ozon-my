@@ -302,56 +302,54 @@ class FinanceFragment : Fragment() {
             toast("暂无历史月份")
             return
         }
-        val labels = months.map { it }
-        AlertDialog.Builder(requireContext())
-            .setTitle("选择月份")
-            .setItems(labels.toTypedArray()) { _, which ->
-                val ym = months[which]
-                activePreset = "month"
-                val parts = ym.split("-")
-                val y = parts[0].toInt()
-                val m = parts[1].toInt()
-                from = "$ym-01"
-                to = if (m == 12) "${y + 1}-01-01" else "$y-${String.format("%02d", m + 1)}-01"
-                applyRange()
-            }
-            .show()
+        requireContext().showStyledChoiceDialog("选择月份", months) { which ->
+            val ym = months[which]
+            activePreset = "month"
+            val parts = ym.split("-")
+            val y = parts[0].toInt()
+            val m = parts[1].toInt()
+            from = "$ym-01"
+            to = if (m == 12) "${y + 1}-01-01" else "$y-${String.format("%02d", m + 1)}-01"
+            applyRange()
+        }
     }
 
     private fun showCustomDialog() {
-        val container = LinearLayout(requireContext()).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(40, 20, 40, 0)
-        }
-        val fromInput = EditText(requireContext()).apply {
-            hint = "开始日期 YYYY-MM-DD"
-            setText(from)
+        val ctx = requireContext()
+        val fromInput = ctx.dialogInput(
+            hint = "YYYY-MM-DD",
+            initial = from,
             inputType = android.text.InputType.TYPE_CLASS_DATETIME
-        }
-        val toInput = EditText(requireContext()).apply {
-            hint = "结束日期 YYYY-MM-DD(排他)"
-            setText(to)
+        )
+        val toInput = ctx.dialogInput(
+            hint = "YYYY-MM-DD（排他）",
+            initial = to,
             inputType = android.text.InputType.TYPE_CLASS_DATETIME
-        }
-        container.addView(fromInput)
-        container.addView(toInput)
-        AlertDialog.Builder(requireContext())
-            .setTitle("自定义区间")
-            .setView(container)
-            .setPositiveButton("确定") { _, _ ->
-                val f = fromInput.text.toString().trim()
-                val t = toInput.text.toString().trim()
-                if (f.isEmpty() || t.isEmpty()) {
-                    toast("请填写完整日期")
-                } else {
-                    activePreset = "custom"
-                    from = f
-                    to = t
-                    applyRange()
+        )
+        ctx.showAppDialog(
+            title = "自定义区间",
+            content = ctx.dialogForm(
+                ctx.dialogField("开始日期", fromInput),
+                ctx.dialogField("结束日期（排他）", toInput),
+            ),
+            withSoftInput = true,
+            actions = listOf(
+                DialogAction("取消", DialogButtonStyle.SECONDARY),
+                DialogAction("确定", autoDismiss = false) { dlg ->
+                    val f = fromInput.text.toString().trim()
+                    val t = toInput.text.toString().trim()
+                    if (f.isEmpty() || t.isEmpty()) {
+                        toast("请填写完整日期")
+                    } else {
+                        dlg.dismiss()
+                        activePreset = "custom"
+                        from = f
+                        to = t
+                        applyRange()
+                    }
                 }
-            }
-            .setNegativeButton("取消", null)
-            .show()
+            )
+        )
     }
 
     private fun applyRange() {
@@ -373,21 +371,17 @@ class FinanceFragment : Fragment() {
 
     // ── 时区 ──
     private fun showTzDialog() {
-        val options = arrayOf("北京时间", "莫斯科时间")
+        val options = listOf("北京时间", "莫斯科时间")
         val checked = if (tz == "Asia/Shanghai") 0 else 1
-        AlertDialog.Builder(requireContext())
-            .setTitle("统计时区")
-            .setSingleChoiceItems(options, checked) { dialog, which ->
-                tz = if (which == 0) "Asia/Shanghai" else "Europe/Moscow"
-                tzLabel = options[which]
-                tzBtn.text = "$tzLabel ▾"
-                dialog.dismiss()
-                updateRangeHint()
-                loadMonths()
-                loadSummary()
-                loadFirstPage()
-            }
-            .show()
+        requireContext().showStyledChoiceDialog("统计时区", options, checked) { which ->
+            tz = if (which == 0) "Asia/Shanghai" else "Europe/Moscow"
+            tzLabel = options[which]
+            tzBtn.text = "$tzLabel ▾"
+            updateRangeHint()
+            loadMonths()
+            loadSummary()
+            loadFirstPage()
+        }
     }
 
     // ── 数据加载 ──
@@ -437,38 +431,23 @@ class FinanceFragment : Fragment() {
             toast("暂无店铺数据")
             return
         }
-        val names = allStores.map { it.name ?: it.id ?: "" }.toTypedArray()
+        val names = allStores.map { it.name ?: it.id ?: "" }
         val ids = allStores.map { it.id ?: "" }
         val checked = BooleanArray(ids.size) {
             selectedStoreIds.isEmpty() || selectedStoreIds.contains(ids[it])
         }
-        val dialog = AlertDialog.Builder(requireContext())
-            .setTitle("选择店铺(勾选=纳入筛选,全不选=空结果)")
-            .setMultiChoiceItems(names, checked) { _, which, isChecked ->
-                val id = ids[which]
-                if (id.isEmpty()) return@setMultiChoiceItems
-                val s = HashSet(selectedStoreIds)
-                if (isChecked) s.add(id) else s.remove(id)
-                selectedStoreIds = s
-            }
-            .setNeutralButton("全选", null)
-            .setNegativeButton("取消", null)
-            .setPositiveButton("确定") { _, _ ->
-                storeBtn.text = if (selectedStoreIds.isEmpty()) "全部店铺 ▾" else "已选 ${selectedStoreIds.size}/${ids.size} ▾"
-                loadSummary()
-                loadFirstPage()
-            }
-            .create()
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-                selectedStoreIds = emptySet()
-                for (i in checked.indices) checked[i] = true
-                dialog.listView?.let { lv ->
-                    for (i in checked.indices) lv.setItemChecked(i, true)
-                }
-            }
+        requireContext().showStyledMultiChoiceDialog(
+            title = "选择店铺",
+            subtitle = "勾选纳入筛选，全选等同于全部店铺",
+            options = names,
+            checked = checked,
+        ) { result ->
+            val picked = ids.indices.filter { result[it] && ids[it].isNotEmpty() }.map { ids[it] }.toSet()
+            selectedStoreIds = if (picked.size == ids.count { it.isNotEmpty() }) emptySet() else picked
+            storeBtn.text = if (selectedStoreIds.isEmpty()) "全部店铺 ▾" else "已选 ${selectedStoreIds.size}/${ids.size} ▾"
+            loadSummary()
+            loadFirstPage()
         }
-        dialog.show()
     }
 
     private fun loadSummary() {

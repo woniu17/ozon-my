@@ -1,7 +1,6 @@
 package com.yochylin.scanner
 
 import android.app.Dialog
-import android.app.ProgressDialog
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -42,14 +41,6 @@ import java.io.File
 import java.io.FileOutputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-
-/** 模态"正在处理"对话框（2026-10-17 入库耗时提示）：不可取消、防重复提交，结束调用 dismiss() */
-fun Context.showBlockingLoading(message: String): ProgressDialog = ProgressDialog(this).apply {
-    setMessage(message)
-    setCancelable(false)
-    setCanceledOnTouchOutside(false)
-    show()
-}
 
 /** 将 View 背景设置为圆角色块（替代 setBackgroundColor，统一圆角） */
 fun View.setRoundedBg(color: Int, radiusDp: Float = 6f) {
@@ -396,6 +387,7 @@ fun Context.showStyledConfirmDialog(
     message: CharSequence? = null,
     confirmText: String = "确定",
     cancelText: String = "取消",
+    confirmStyle: DialogButtonStyle = DialogButtonStyle.PRIMARY,
     onCancel: (() -> Unit)? = null,
     onConfirm: () -> Unit,
 ) {
@@ -434,13 +426,7 @@ fun Context.showStyledConfirmDialog(
         setRoundedBg(0xFFF2F3F5.toInt(), 9f)
         setOnClickListener { dialog.dismiss() }
     }
-    val confirmBtn = TextView(this).apply {
-        text = confirmText
-        textSize = 14f
-        setTextColor(Color.WHITE)
-        setTypeface(null, Typeface.BOLD)
-        setPadding(dp(26), dp(9), dp(26), dp(9))
-        setRoundedBg(0xFF165DFF.toInt(), 9f)
+    val confirmBtn = buildStyledButton(confirmText, confirmStyle).apply {
         setOnClickListener {
             confirmed = true
             dialog.dismiss()
@@ -501,6 +487,7 @@ fun Context.showStyledChoiceDialog(
     title: String,
     options: List<String>,
     selectedIndex: Int = -1,
+    onDismiss: (() -> Unit)? = null,
     onSelect: (Int) -> Unit,
 ) {
     val density = resources.displayMetrics.density
@@ -582,6 +569,7 @@ fun Context.showStyledChoiceDialog(
     dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
     dialog.setContentView(root)
     dialog.setCanceledOnTouchOutside(true)
+    if (onDismiss != null) dialog.setOnDismissListener { onDismiss() }
     dialog.window?.apply {
         setBackgroundDrawable(GradientDrawable().apply {
             setColor(Color.WHITE)

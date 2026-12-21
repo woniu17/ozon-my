@@ -1,6 +1,5 @@
 package com.yochylin.scanner.adapter
 
-import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
@@ -28,6 +27,7 @@ import com.yochylin.scanner.model.PurchaseLink
 import com.yochylin.scanner.model.packageCount
 import com.yochylin.scanner.model.packagesDisplay
 import com.yochylin.scanner.setRoundedBg
+import com.yochylin.scanner.showStyledConfirmDialog
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -462,12 +462,12 @@ class PackageAdapter(private val callbacks: Callbacks) :
                 action()
                 return
             }
-            AlertDialog.Builder(itemView.context)
-                .setTitle("搁置订单操作确认")
-                .setMessage("该订单当前为【已搁置】状态，确认继续操作吗？")
-                .setPositiveButton("确认操作") { _, _ -> action() }
-                .setNegativeButton("取消", null)
-                .show()
+            itemView.context.showStyledConfirmDialog(
+                title = "搁置订单操作确认",
+                message = "该订单当前为【已搁置】状态，确认继续操作吗？",
+                confirmText = "确认操作",
+                onConfirm = action,
+            )
         }
 
         /**
@@ -487,12 +487,12 @@ class PackageAdapter(private val callbacks: Callbacks) :
                 }
                 if (note.isNotEmpty()) append("备注:").append(note)
             }
-            AlertDialog.Builder(itemView.context)
-                .setTitle("订单标签/备注提醒")
-                .setMessage("货件 ${pkg.postingNumber}\n$lines\n\n确认称重打单并打印面单吗?")
-                .setPositiveButton("确认打单") { _, _ -> action() }
-                .setNegativeButton("取消", null)
-                .show()
+            itemView.context.showStyledConfirmDialog(
+                title = "订单标签/备注提醒",
+                message = "货件 ${pkg.postingNumber}\n$lines\n\n确认称重打单并打印面单吗?",
+                confirmText = "确认打单",
+                onConfirm = action,
+            )
         }
 
         /** 重量输入框(数字,可预填已有重量) */

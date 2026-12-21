@@ -519,17 +519,13 @@ class OrderListFragment : Fragment() {
     private fun showSortDialog() {
         val keys = TAB_SORT_KEYS[activeTab] ?: listOf("order")
         val opts = ALL_SORTS.values.filter { it.key in keys }
-        val labels = opts.map { it.label }.toTypedArray()
+        val labels = opts.map { it.label }
         val checked = opts.indexOfFirst { it.value == currentSort }.coerceAtLeast(0)
-        AlertDialog.Builder(requireContext())
-            .setTitle("排序")
-            .setSingleChoiceItems(labels, checked) { dialog, which ->
-                currentSort = opts[which].value
-                dialog.dismiss()
-                sortText.text = "排序:${opts[which].label} ▾"
-                reload()
-            }
-            .show()
+        requireContext().showStyledChoiceDialog("排序", labels, checked) { which ->
+            currentSort = opts[which].value
+            sortText.text = "排序:${opts[which].label} ▾"
+            reload()
+        }
     }
 
     private fun savePackageMeta(pkg: Pkg, note: String, tags: List<String>) {
@@ -702,26 +698,20 @@ class OrderListFragment : Fragment() {
 
     /** 网络模式三选一弹窗（自动检测/内网/公网） */
     private fun showNetworkModeDialog(btn: TextView) {
-        val modeNames = arrayOf("自动检测", "内网", "公网")
+        val modeNames = listOf("自动检测", "内网", "公网")
         val current = when (Session.networkMode) {
             Session.MODE_INTRANET -> 1
             Session.MODE_PUBLIC -> 2
             else -> 0
         }
-        var selected = current
-        AlertDialog.Builder(requireContext())
-            .setTitle("网络模式")
-            .setSingleChoiceItems(modeNames, current) { _, which -> selected = which }
-            .setPositiveButton("确定") { _, _ ->
-                Session.networkMode = when (selected) {
-                    1 -> Session.MODE_INTRANET
-                    2 -> Session.MODE_PUBLIC
-                    else -> Session.MODE_AUTO
-                }
-                applyNetworkMode(btn)
+        requireContext().showStyledChoiceDialog("网络模式", modeNames, current) { which ->
+            Session.networkMode = when (which) {
+                1 -> Session.MODE_INTRANET
+                2 -> Session.MODE_PUBLIC
+                else -> Session.MODE_AUTO
             }
-            .setNegativeButton("取消", null)
-            .show()
+            applyNetworkMode(btn)
+        }
     }
 
     /** 应用当前网络模式并刷新 UI/数据 */

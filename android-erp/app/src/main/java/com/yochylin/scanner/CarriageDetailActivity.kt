@@ -834,26 +834,29 @@ class CarriageDetailActivity : ComponentActivity() {
                     box.addView(row)
                     index++
                 }
-                AlertDialog.Builder(this@CarriageDetailActivity)
-                    .setTitle("选择要加入的货件")
-                    .setView(scroll)
-                    .setPositiveButton("加入") { _, _ ->
-                        val selected = checked.filterValues { it }.keys
-                        val added = selected.filter { !existing.contains(it) }.toList()
-                        if (added.isEmpty()) {
-                            toast("请先勾选要加入的货件")
-                            return@setPositiveButton
+                showAppDialog(
+                    title = "选择要加入的货件",
+                    content = box,
+                    actions = listOf(
+                        DialogAction("取消", DialogButtonStyle.SECONDARY),
+                        DialogAction("加入", autoDismiss = false) { dlg ->
+                            val selected = checked.filterValues { it }.keys
+                            val added = selected.filter { !existing.contains(it) }.toList()
+                            if (added.isEmpty()) {
+                                toast("请先勾选要加入的货件")
+                                return@DialogAction
+                            }
+                            dlg.dismiss()
+                            for (n in added) {
+                                val obj = arr.firstOrNull {
+                                    it.isJsonObject && it.asJsonObject.optString("posting_number") == n
+                                }?.asJsonObject
+                                if (obj != null) postings.add(obj)
+                            }
+                            savePostings("已加入 ${added.size} 个货件")
                         }
-                        for (n in added) {
-                            val obj = arr.firstOrNull {
-                                it.isJsonObject && it.asJsonObject.optString("posting_number") == n
-                            }?.asJsonObject
-                            if (obj != null) postings.add(obj)
-                        }
-                        savePostings("已加入 ${added.size} 个货件")
-                    }
-                    .setNegativeButton("取消", null)
-                    .show()
+                    )
+                )
             } catch (e: Exception) {
                 handleError(e)
             }
@@ -990,27 +993,30 @@ class CarriageDetailActivity : ComponentActivity() {
                     box.addView(row)
                     index++
                 }
-                AlertDialog.Builder(this@CarriageDetailActivity)
-                    .setTitle("选择要补记的货件")
-                    .setView(scroll)
-                    .setPositiveButton("补记选中") { _, _ ->
-                        val selected = checked.filterValues { it }.keys
-                        if (selected.isEmpty()) {
-                            toast("请先勾选要补记的货件")
-                            return@setPositiveButton
-                        }
-                        val items = candidates
-                            .filter { it.asJsonObject.optString("posting_number") in selected }
-                            .map {
-                                mapOf(
-                                    "storeId" to it.asJsonObject.optString("store_id"),
-                                    "postingNumber" to it.asJsonObject.optString("posting_number")
-                                )
+                showAppDialog(
+                    title = "选择要补记的货件",
+                    content = box,
+                    actions = listOf(
+                        DialogAction("取消", DialogButtonStyle.SECONDARY),
+                        DialogAction("补记选中", autoDismiss = false) { dlg ->
+                            val selected = checked.filterValues { it }.keys
+                            if (selected.isEmpty()) {
+                                toast("请先勾选要补记的货件")
+                                return@DialogAction
                             }
-                        doAddManualPostings(items)
-                    }
-                    .setNegativeButton("取消", null)
-                    .show()
+                            dlg.dismiss()
+                            val items = candidates
+                                .filter { it.asJsonObject.optString("posting_number") in selected }
+                                .map {
+                                    mapOf(
+                                        "storeId" to it.asJsonObject.optString("store_id"),
+                                        "postingNumber" to it.asJsonObject.optString("posting_number")
+                                    )
+                                }
+                            doAddManualPostings(items)
+                        }
+                    )
+                )
             } catch (e: Exception) {
                 handleError(e)
             }
@@ -1079,30 +1085,30 @@ class CarriageDetailActivity : ComponentActivity() {
     private fun removeManualPosting(p: JsonObject) {
         val number = p.optString("posting_number")
         val pStoreId = p.optString("store_id")
-        AlertDialog.Builder(this)
-            .setTitle("移除补记关联")
-            .setMessage("确认移除货件 $number 的补记关联?\n该操作仅删除本地关联,不影响 Ozon 已发运记录。")
-            .setPositiveButton("移除") { _, _ ->
-                lifecycleScope.launch {
-                    try {
-                        Api.post(
-                            "/admin/api/order-process/carriage/mixed/remove",
-                            mapOf(
-                                "storeId" to storeId,
-                                "carriageId" to carriageId,
-                                "postingStoreId" to pStoreId,
-                                "postingNumber" to number
-                            )
+        showStyledConfirmDialog(
+            title = "移除补记关联",
+            message = "确认移除货件 $number 的补记关联?\n该操作仅删除本地关联,不影响 Ozon 已发运记录。",
+            confirmText = "移除",
+            confirmStyle = DialogButtonStyle.DANGER,
+        ) {
+            lifecycleScope.launch {
+                try {
+                    Api.post(
+                        "/admin/api/order-process/carriage/mixed/remove",
+                        mapOf(
+                            "storeId" to storeId,
+                            "carriageId" to carriageId,
+                            "postingStoreId" to pStoreId,
+                            "postingNumber" to number
                         )
-                        toast("已移除补记关联")
-                        refreshHistoryDetail()
-                    } catch (e: Exception) {
-                        handleError(e)
-                    }
+                    )
+                    toast("已移除补记关联")
+                    refreshHistoryDetail()
+                } catch (e: Exception) {
+                    handleError(e)
                 }
             }
-            .setNegativeButton("取消", null)
-            .show()
+        }
     }
 
     // ── 确认/取消发运 ──
@@ -1132,33 +1138,22 @@ class CarriageDetailActivity : ComponentActivity() {
     }
 
     private fun showApproveDialog() {
-        val countEt = EditText(this).apply {
-            hint = "容器数(可选)"
-            inputType = InputType.TYPE_CLASS_NUMBER
-            textSize = 14f
-            setBackgroundResource(R.drawable.bg_edit)
-            setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
-        }
-        val tip = TextView(this).apply {
-            text = "确认后发运进入「已生成」状态,后续可打印面单/货位标签。"
-            textSize = 13f
-            setTextColor(Color.parseColor("#4e5969"))
-            setPadding(dp(2f), dp(2f), dp(2f), dp(2f))
-        }
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18f), dp(4f), dp(18f), dp(4f))
-            addView(tip)
-            addView(countEt, matchWrap().apply { topMargin = dp(8f) })
-        }
-        AlertDialog.Builder(this)
-            .setTitle("确认发运 #$carriageId")
-            .setView(box)
-            .setPositiveButton("确认发运") { _, _ ->
-                doApprove(countEt.text.toString().trim())
-            }
-            .setNegativeButton("取消", null)
-            .show()
+        val countEt = dialogInput(
+            hint = "容器数（可选）",
+            inputType = InputType.TYPE_CLASS_NUMBER,
+        )
+        showAppDialog(
+            title = "确认发运 #$carriageId",
+            message = "确认后发运进入「已生成」状态，后续可打印面单/货位标签。",
+            content = dialogField("容器数（可选）", countEt),
+            withSoftInput = true,
+            actions = listOf(
+                DialogAction("取消", DialogButtonStyle.SECONDARY),
+                DialogAction("确认发运") {
+                    doApprove(countEt.text.toString().trim())
+                }
+            )
+        )
     }
 
     private fun doApprove(containersCount: String) {
@@ -1178,12 +1173,15 @@ class CarriageDetailActivity : ComponentActivity() {
     }
 
     private fun showCancelDialog() {
-        AlertDialog.Builder(this)
-            .setTitle("取消发运")
-            .setMessage("确认取消发运 #$carriageId?\n取消后货件将回到未发运状态,可重新组入下一次发运。")
-            .setPositiveButton("取消发运") { _, _ -> doCancel() }
-            .setNegativeButton("再想想", null)
-            .show()
+        showStyledConfirmDialog(
+            title = "取消发运",
+            message = "确认取消发运 #$carriageId?\n取消后货件将回到未发运状态,可重新组入下一次发运。",
+            confirmText = "取消发运",
+            cancelText = "再想想",
+            confirmStyle = DialogButtonStyle.DANGER,
+        ) {
+            doCancel()
+        }
     }
 
     private fun doCancel() {
